@@ -1,0 +1,4 @@
+node_modules/
+recorder/.build/
+recorder/dist/
+.DS_Store

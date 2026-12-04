@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Listen settings</title>
+    <!-- Listen's settings page (contributes.settings.page, app scope): the recorder's install, Remove and state,
+      drawn with the app's settings classes (ccc guide style, "Settings page") so it matches the form above it.
+      The CSP allows script from this plugin's own files only: decisions in logic.js, elements in index.js. The rules
+      below only lay out the progress bar and the step list, with the theme's tokens. -->
+    <script src="../__sdk/panel.js"></script>
+    <script src="logic.js" defer></script>
+    <script src="index.js" defer></script>
+    <style>
+      body { margin: 0; background: var(--cc-bg); }
+      #main { padding: var(--cc-space-4) var(--cc-space-4) var(--cc-space-5); max-width: 760px; }
+      .row-inline { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: center; justify-content: flex-end; }
+      .column { display: flex; flex-direction: column; gap: var(--cc-space-2); align-items: flex-end; }
+      .progress { height: 6px; border-radius: 3px; background: var(--cc-surface-3); overflow: hidden; width: 240px; }
+      .progress > div { height: 100%; background: var(--cc-accent); transition: width .3s; }
+      .steps { margin: 6px 0 0; padding: 0; list-style: none; color: var(--cc-fg-muted); font-size: var(--cc-text-s); line-height: 1.8; }
+      .steps .done::before { content: "✓ "; color: var(--cc-status-waiting); }
+      .steps .now::before { content: "→ "; color: var(--cc-accent); }
+      .steps .later { color: var(--cc-fg-subtle); }
+      #error:not(:empty) { margin-bottom: var(--cc-space-3); }
+      @media (prefers-reduced-motion: reduce) { .progress > div { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="main"></div>
+  </body>
+</html>

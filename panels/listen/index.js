@@ -1,0 +1,262 @@
+// The Listen panel. Everything shown comes from the host's messages; every string goes in through textContent,
+// never as markup (live lines and transcripts are other people's words, file contents and recorder output).
+// The host checks every action (who, which view, which meeting); the page only asks.
+//
+// Host messages: state { serverMode, unsupported, installed, folder, rec, starting, transcribing, lastError },
+// lines { reset, lines }, meetings { list }, text { name, date, kind, text, truncated }, notice { text, error },
+// diagnostics { text }, guest.
+// Page messages: hello, record, stop, meetings, view { name }, ask { name }, reveal { name }, transcribe { name },
+// diagnostics (answered with diagnostics { text }).
+;(function () {
+  'use strict'
+  const L = globalThis.ListenLogic
+  const $ = (id) => document.getElementById(id)
+  const page = { st: null, guest: false, lines: [], meetings: [], viewing: null, stick: true, mode: null, topKey: null, listJson: null }
+  const MAX_LINES = 1000
+
+  function el(tag, attrs, ...children) {
+    const e = document.createElement(tag)
+    for (const k of Object.keys(attrs || {})) {
+      const v = attrs[k]
+      if (v === undefined || v === null || v === false) continue
+      if (k === 'text') e.textContent = v
+      else if (k === 'class') e.className = v
+      else if (k === 'on') for (const ev of Object.keys(v)) e.addEventListener(ev, v[ev])
+      else e.setAttribute(k, v === true ? '' : String(v))
+    }
+    for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c)
+    return e
+  }
+  const button = (label, onClick, cls, title) => el('button', { type: 'button', class: cls, title, on: { click: onClick } }, label)
+  const post = (m) => ccPanel.post(m)
+
+  // ---- notices: the host's answer to an action ----
+
+  let noticeTimer = null
+  function notice(text, error) {
+    const n = $('notice')
+    n.replaceChildren()
+    clearTimeout(noticeTimer)
+    if (!text) return
+    n.appendChild(el('div', { class: error ? 'cc-error-line' : 'ok-line', text }))
+    noticeTimer = setTimeout(() => n.replaceChildren(), error ? 15000 : 6000)
+  }
+
+  // ---- the frame: one per mode, patched in place after ----
+
+  function render() {
+    const view = L.mainView(page.st, page.guest)
+    const mode = view === 'ready' ? (page.viewing ? 'viewer' : 'ready') : view
+    if (mode !== page.mode) {
+      page.mode = mode
+      page.topKey = null
+      page.listJson = null
+      const main = $('main')
+      main.replaceChildren()
+      if (mode === 'loading') main.appendChild(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner' })))
+      else if (mode === 'guest') main.appendChild(empty('Listen is the owner\'s: recordings are not shown to guests.'))
+      else if (mode === 'server') main.appendChild(empty('Listen records on the desktop app only: in server mode the microphone would be the server\'s.'))
+      else if (mode === 'unsupported') main.appendChild(empty(page.st.unsupported))
+      else if (mode === 'install') main.appendChild(empty('The recorder is not installed. Install it in Settings › Plugins › Listen (the gear in this panel\'s header takes you there): a small recorder app and about 1 GB of speech models, all on this Mac.'))
+      else if (mode === 'viewer') buildViewer(main)
+      else buildReady(main)
+    }
+    if (mode === 'ready') patchReady()
+  }
+
+  const empty = (text) => el('div', { class: 'cc-empty' }, el('p', { text }))
+
+  function buildReady(main) {
+    main.appendChild(el('div', { class: 'top', id: 'top' }))
+    main.appendChild(el('div', { class: 'section' }, el('span', { class: 'grow', text: 'Live transcript' })))
+    const lines = el('div', { id: 'lines', 'aria-live': 'off' })
+    lines.addEventListener('scroll', () => (page.stick = L.atBottom(lines.scrollTop, lines.clientHeight, lines.scrollHeight)))
+    main.appendChild(lines)
+    for (const l of page.lines) lines.appendChild(lineEl(l))
+    lines.scrollTop = lines.scrollHeight
+    page.stick = true
+    main.appendChild(el('div', { id: 'transcribing', class: 'small', style: 'padding: 0 var(--cc-space-3)' }))
+    main.appendChild(el('div', { class: 'section' }, el('span', { class: 'grow', text: 'Meetings' }), button('Refresh', () => post({ type: 'meetings' }), 'cc-ghost', 'Read the meetings folder again')))
+    main.appendChild(el('div', { id: 'meetings' }))
+    // Diagnostics (the same text as `ccc listen status`), asked for when opened, for the person to paste back.
+    const diag = el('details', { class: 'cc-group' }, el('summary', { class: 'cc-group-title', text: 'Diagnostics' }), el('pre', { id: 'diag', class: 'small', style: 'margin: 0; padding: 0 var(--cc-space-3) var(--cc-space-2); white-space: pre-wrap; user-select: text' }))
+    diag.addEventListener('toggle', () => {
+      if (diag.open) post({ type: 'diagnostics' })
+    })
+    main.appendChild(diag)
+  }
+
+  function topKey(st) {
+    return JSON.stringify([!!st.rec, st.rec && st.rec.out, st.starting, st.installed, st.folder && st.folder.dir, st.folder && st.folder.error, st.folder && st.folder.git])
+  }
+
+  function buildTop(st) {
+    const top = $('top')
+    top.replaceChildren()
+    const rec = st.rec
+    if (rec) {
+      top.appendChild(el('div', { class: 'rec-head' }, el('span', { class: 'rec-dot' }), el('span', { class: 'rec-line', id: 'recLine' }), button('Stop', () => post({ type: 'stop' }), 'cc-primary', 'Stop recording')))
+      top.appendChild(el('div', { class: 'small', text: rec.here ? 'Saving to ' + rec.out : 'Recording for another project, into ' + rec.out }))
+      top.appendChild(meter('Them', 'them'))
+      top.appendChild(meter('Me', 'me'))
+      top.appendChild(el('div', { id: 'warnings' }))
+    } else {
+      const canRecord = !ccPanel.view.remote && st.installed && !st.starting && !(st.folder && st.folder.error)
+      top.appendChild(
+        el(
+          'div',
+          { class: 'rec-head' },
+          el('span', { class: 'rec-dot idle' }),
+          el('span', { class: 'rec-line', text: st.starting ? 'Starting the recorder…' : 'Not recording' }),
+          st.starting ? el('span', { class: 'cc-spinner' }) : null,
+          ccPanel.view.remote ? null : recordButton(canRecord)
+        )
+      )
+      if (!canRecord && ccPanel.view.remote) top.appendChild(el('div', { class: 'small', text: 'Record from the desktop window: the microphone is that Mac\'s.' }))
+      top.appendChild(el('div', { class: 'small', text: 'Tell people you\'re recording. Wear headphones: without them your microphone hears the call too, and live lines lag behind.' }))
+      if (st.folder && st.folder.error) top.appendChild(el('div', { class: 'cc-error-line', text: st.folder.error }))
+      else if (st.folder) top.appendChild(el('div', { class: 'small', text: 'Saves to ' + st.folder.dir }))
+    }
+    if (st.folder && st.folder.git) top.appendChild(el('div', { class: 'warn', text: 'This folder is inside the git repository ' + st.folder.git + ': the audio could get committed. Ignore it in .gitignore, or pick a folder outside it (Settings › This Project › Listen).' }))
+    top.appendChild(el('div', { id: 'lastError' }))
+  }
+
+  function recordButton(enabled) {
+    const b = button('Record', () => post({ type: 'record' }), 'cc-primary', 'Record this meeting: the call\'s audio and your microphone')
+    b.disabled = !enabled
+    return b
+  }
+
+  function meter(label, key) {
+    return el('div', { class: 'meter' }, el('span', { text: label }), el('div', { class: 'bar' }, el('i', { id: 'bar-' + key })), el('span', { class: 'val', id: 'val-' + key }))
+  }
+
+  function patchReady() {
+    const st = page.st
+    const key = topKey(st)
+    if (key !== page.topKey) {
+      page.topKey = key
+      buildTop(st)
+    }
+    const rec = st.rec
+    if (rec) {
+      $('recLine').textContent = L.recordingLine(rec)
+      for (const k of ['them', 'me']) {
+        $('bar-' + k).style.width = L.meterPercent(rec.levels[k]) + '%'
+        $('val-' + k).textContent = L.levelText(rec.levels[k])
+      }
+      const w = $('warnings')
+      const texts = L.warningTexts(rec)
+      if (w.dataset.k !== texts.join('|')) {
+        w.dataset.k = texts.join('|')
+        w.replaceChildren(...texts.map((t) => el('div', { class: 'warn', text: t })))
+      }
+    }
+    const le = $('lastError')
+    if (le) le.replaceChildren(...(st.lastError ? [el('div', { class: 'cc-error-line', text: st.lastError })] : []))
+    const tr = $('transcribing')
+    tr.replaceChildren(...(st.transcribing || []).map((t) => el('div', {}, el('span', { class: 'cc-spinner', style: 'width:10px;height:10px;margin-right:6px' }), 'Transcribing ' + t.name + ': ' + t.step)))
+    drawMeetings()
+  }
+
+  // ---- the live transcript ----
+
+  function lineEl(l) {
+    return el('p', {}, el('span', { class: 't', text: L.stamp(l.start) }), el('span', { class: 's' + (l.speaker === 'Me' ? ' me' : ''), text: l.speaker + ':' }), l.text)
+  }
+
+  function addLines(m) {
+    if (m.reset) page.lines = []
+    const add = Array.isArray(m.lines) ? m.lines : []
+    page.lines = page.lines.concat(add).slice(-MAX_LINES)
+    const box = $('lines')
+    if (!box || page.mode !== 'ready') return
+    if (m.reset) box.replaceChildren()
+    for (const l of add) box.appendChild(lineEl(l))
+    while (box.childElementCount > MAX_LINES) box.firstElementChild.remove()
+    if (page.stick) box.scrollTop = box.scrollHeight
+  }
+
+  // ---- past meetings ----
+
+  function drawMeetings() {
+    const box = $('meetings')
+    if (!box) return
+    const busy = !!(page.st && page.st.transcribing && page.st.transcribing.length)
+    const json = JSON.stringify([page.meetings, busy, ccPanel.view.remote])
+    if (json === page.listJson) return
+    page.listJson = json
+    if (!page.meetings.length) {
+      box.replaceChildren(empty('No meetings in this folder yet. Press Record when one starts.'))
+      return
+    }
+    const list = el('ul', { class: 'cc-list' })
+    for (const m of page.meetings) {
+      const acts = L.meetingActions(m, { remote: ccPanel.view.remote, busy })
+      list.appendChild(el('li', { class: 'cc-row', tabindex: '0' }, el('div', { class: 'cc-row-main' }, el('span', { class: 'cc-row-title', text: m.date }), el('span', { class: 'cc-row-meta', text: L.meetingMeta(m) }))))
+      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => button(L.ACTION_LABELS[a], () => act(a, m), a === 'ask' ? '' : 'cc-ghost'))))
+    }
+    box.replaceChildren(list)
+  }
+
+  function act(a, m) {
+    if (a === 'view') {
+      page.viewing = { name: m.name, date: m.date, loading: true }
+      render()
+    }
+    post({ type: a, name: m.name })
+  }
+
+  // ---- the transcript viewer ----
+
+  function buildViewer(main) {
+    const v = page.viewing
+    const head = el('div', { class: 'section' }, button('Back', () => ((page.viewing = null), render()), 'cc-ghost', 'Back to the meetings'), el('span', { class: 'grow', text: (v.kind === 'draft' ? 'Live draft · ' : 'Transcript · ') + v.date }))
+    if (v.kind === 'transcript') head.appendChild(button('Ask Claude', () => post({ type: 'ask', name: v.name }), '', 'Open a Claude tab that summarises this meeting into notes.md'))
+    main.appendChild(head)
+    if (v.loading) return main.appendChild(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner' })))
+    if (v.truncated) main.appendChild(el('div', { class: 'small', style: 'padding: 0 var(--cc-space-3)', text: 'Only the beginning is shown here; the whole file is in the meeting\'s folder.' }))
+    main.appendChild(el('pre', { id: 'viewer', text: v.text || '(empty)' }))
+  }
+
+  ccPanel.onMessage((m) => {
+    if (!m || typeof m !== 'object') return
+    if (m.type === 'guest') {
+      page.guest = true
+      return render()
+    }
+    if (m.type === 'state') {
+      page.st = m
+      return render()
+    }
+    if (m.type === 'lines') return addLines(m)
+    if (m.type === 'diagnostics') {
+      const d = $('diag')
+      if (d) d.textContent = String(m.text || '')
+      return
+    }
+    if (m.type === 'meetings') {
+      page.meetings = Array.isArray(m.list) ? m.list : []
+      if (page.mode === 'ready') drawMeetings()
+      return
+    }
+    if (m.type === 'text') {
+      if (!page.viewing || page.viewing.name !== m.name) return
+      page.viewing = { name: m.name, date: String(m.date || m.name), kind: m.kind === 'draft' ? 'draft' : 'transcript', text: String(m.text || ''), truncated: !!m.truncated }
+      page.mode = null
+      return render()
+    }
+    if (m.type === 'notice') {
+      if (m.error && page.viewing && page.viewing.loading) {
+        page.viewing = null
+        render()
+      }
+      return notice(String(m.text || ''), !!m.error)
+    }
+  })
+
+  // Every connection (the first load, the host restarting) starts with hello: the host answers with the state,
+  // the live lines so far and the meetings.
+  ccPanel.onConnect(() => post({ type: 'hello' }))
+  render()
+})()

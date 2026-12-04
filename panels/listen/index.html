@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Listen</title>
+    <!-- The Listen panel: Record / Stop, the levels, the live transcript and this project's past meetings. Drawn with
+      the app's component sheet (ccc guide style); the rules below only lay out what it has no component for (the
+      meters, the transcript lines, the viewer), with the theme's tokens. The CSP allows script from this plugin's
+      own files only: decisions in logic.js, elements in index.js. -->
+    <script src="../../__sdk/panel.js"></script>
+    <style>
+      body { margin: 0; }
+      .wrap { display: flex; flex-direction: column; height: 100vh; }
+      .main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .top { padding: var(--cc-space-3); display: flex; flex-direction: column; gap: var(--cc-space-2); border-bottom: 1px solid var(--cc-border); }
+      .rec-head { display: flex; align-items: center; gap: var(--cc-space-2); }
+      .rec-line { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+      .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--cc-status-ended); flex: none; }
+      .rec-dot.idle { background: var(--cc-fg-subtle); }
+      .small { font-size: var(--cc-text-s); color: var(--cc-fg-muted); line-height: 1.45; overflow-wrap: anywhere; }
+      .warn { font-size: var(--cc-text-s); color: var(--cc-status-needs-permission); line-height: 1.45; }
+      .meter { display: grid; grid-template-columns: 44px 1fr 70px; align-items: center; gap: var(--cc-space-2); font-size: var(--cc-text-s); color: var(--cc-fg-muted); }
+      .meter .bar { height: 6px; border-radius: 3px; background: var(--cc-surface-3); overflow: hidden; }
+      .meter .bar > i { display: block; height: 100%; width: 0; background: var(--cc-status-waiting); transition: width .25s; }
+      .meter .val { text-align: right; font-variant-numeric: tabular-nums; }
+      .section { padding: var(--cc-space-2) var(--cc-space-3) var(--cc-space-1); font-size: var(--cc-text-s); color: var(--cc-fg-subtle); text-transform: uppercase; letter-spacing: .04em; display: flex; align-items: center; gap: var(--cc-space-2); }
+      .section .grow { flex: 1; }
+      #lines { flex: 1 1 40%; min-height: 80px; overflow: auto; padding: 0 var(--cc-space-3) var(--cc-space-2); user-select: text; }
+      #lines p { margin: 0 0 var(--cc-space-1); line-height: 1.45; overflow-wrap: anywhere; }
+      #lines .t { color: var(--cc-fg-subtle); font-variant-numeric: tabular-nums; margin-right: 4px; }
+      #lines .s { color: var(--cc-accent); margin-right: 4px; }
+      #lines .s.me { color: var(--cc-status-waiting); }
+      #meetings { flex: 1 1 40%; min-height: 80px; overflow: auto; }
+      .acts { display: flex; flex-wrap: wrap; gap: var(--cc-space-1); padding: 0 var(--cc-space-3) var(--cc-space-2) var(--cc-space-3); }
+      .acts button { height: 22px; font-size: var(--cc-text-s); }
+      #viewer { flex: 1; overflow: auto; margin: 0; padding: var(--cc-space-2) var(--cc-space-3); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--cc-text-m) / 1.5 var(--cc-font-ui); user-select: text; }
+      #notice:empty { display: none; }
+      #notice { margin: var(--cc-space-2) var(--cc-space-3) 0; }
+      .ok-line { font-size: var(--cc-text-s); color: var(--cc-fg-muted); }
+      @media (prefers-reduced-motion: reduce) { .meter .bar > i { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div id="notice" role="status"></div>
+      <div id="main" class="main"></div>
+    </div>
+    <script src="logic.js"></script>
+    <script src="index.js"></script>
+  </body>
+</html>
