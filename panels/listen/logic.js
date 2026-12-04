@@ -48,7 +48,7 @@ function recordingLine(rec) {
   if (!rec) return ''
   const state = { starting: 'Starting', recording: 'Recording', stopping: 'Stopping' }[rec.state] || rec.state
   const parts = [state, clock(rec.seconds)]
-  if (rec.state === 'recording') parts.push(rec.liveReady ? (rec.labels ? 'live transcript with speakers' : 'live transcript') : 'live transcript loading')
+  if (rec.state === 'recording') parts.push(rec.liveReady ? 'live transcript' : 'live transcript loading')
   return parts.join(' · ')
 }
 
@@ -73,19 +73,20 @@ function meetingMeta(m) {
 /**
  * The actions a meeting row offers: view (a transcript or the draft), ask (a transcript), reveal (on the desktop
  * only: Finder is the host's), transcribe (audio, no transcript, not being recorded or transcribed, none running in
- * this window), trash (not while it is recorded or transcribed; the host checks again).
+ * this window), retranscribe (the same with a transcript: a newer recorder's final pass over an older meeting; posts
+ * `transcribe`, which writes the transcript again), trash (not while it is recorded or transcribed; the host checks again).
  */
 function meetingActions(m, { remote = false, busy = false } = {}) {
   const a = []
   if (m.transcript || m.draft) a.push('view')
   if (m.transcript) a.push('ask')
-  if (!m.transcript && m.audio && !m.live && !m.transcribing && !busy) a.push('transcribe')
+  if (m.audio && !m.live && !m.transcribing && !busy) a.push(m.transcript ? 'retranscribe' : 'transcribe')
   if (!remote) a.push('reveal')
   if (!m.live && !m.transcribing) a.push('trash')
   return a
 }
 
-const ACTION_LABELS = { view: 'View transcript', ask: 'Ask Claude', transcribe: 'Transcribe', reveal: 'Reveal in Finder', trash: 'Move to Trash' }
+const ACTION_LABELS = { view: 'View transcript', ask: 'Ask Claude', transcribe: 'Transcribe', retranscribe: 'Transcribe again', reveal: 'Reveal in Finder', trash: 'Move to Trash' }
 
 /** True when a scroller is at (or within a few px of) its end: new lines then keep it there. */
 function atBottom(scrollTop, clientHeight, scrollHeight) {

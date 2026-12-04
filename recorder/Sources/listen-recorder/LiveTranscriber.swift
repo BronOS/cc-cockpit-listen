@@ -5,8 +5,11 @@ import Foundation
 /// per line, for the plugin's panel) grow while the meeting runs. Each stream's speech is cut into regions
 /// by streaming VAD and every region is decoded on its own as soon as it closes, with the same
 /// Parakeet model and slicing as the final pass (whole-file decoding dropped lines; per-region did
-/// not). Lines say "Me" or "Others" only: speaker labels come from the final pass at `stop`, which
-/// rewrites everything into transcript.md.
+/// not). Lines say "Me" or "Others" only, by design: during the meeting the person knows who is
+/// talking, and a wrong live label only misleads. Telling speakers apart, and the person's own voice
+/// from the call heard through the speakers (EchoGate), is the final pass's job at `stop`, which
+/// writes transcript.md with the time to get it right. (Live labels from Nemotron 3's `fast`
+/// preset were dropped in recorder 0.2.0.)
 ///
 /// Recording comes first: `feed` only yields into a bounded stream and never waits, and any failure
 /// here turns live off without touching the WAVs.
@@ -43,17 +46,15 @@ final class LiveTranscriber: @unchecked Sendable {
     /// What the recorder puts in state.json: read from the main queue while the worker writes it.
     private let statusLock = NSLock()
     private var _ready = false
-    private var _labels = false
     private var _lines = 0
-    var status: (ready: Bool, labels: Bool, lines: Int) {
+    var status: (ready: Bool, lines: Int) {
         statusLock.lock()
         defer { statusLock.unlock() }
-        return (_ready, _labels, _lines)
+        return (_ready, _lines)
     }
-    private func setStatus(ready: Bool? = nil, labels: Bool? = nil, addLines: Int = 0) {
+    private func setStatus(ready: Bool? = nil, addLines: Int = 0) {
         statusLock.lock()
         if let ready { _ready = ready }
-        if let labels { _labels = labels }
         _lines += addLines
         statusLock.unlock()
     }
@@ -70,11 +71,6 @@ final class LiveTranscriber: @unchecked Sendable {
     private var vad: VadManager?
     private var asr: AsrManager?
     private var models: AsrModels?
-    // Live speaker labels on the others' stream: Nemotron 3's `fast` streaming preset (results ~1 s
-    // behind the audio). Nil if it failed to load: lines then say "Others".
-    private var diarizer: Nemotron3Diarizer?
-    private var timeline = SpeakerTimeline()
-    private var lastSlot: Int?
 
     private struct StreamState {
         var pending: [Float] = []  // samples not yet given to the VAD (under 4096)
@@ -101,7 +97,7 @@ final class LiveTranscriber: @unchecked Sendable {
         // About two and a half minutes of capture buffers; past that new chunks are dropped (their
         // positions keep the times right) rather than memory growing while live falls behind.
         (stream, continuation) = AsyncStream.makeStream(of: Chunk.self, bufferingPolicy: .bufferingOldest(30_000))
-        let header = "# Live transcript (draft)\n\nLines appear a few seconds after they are said. After Stop the final transcript.md is written with better speaker labels.\n\n"
+        let header = "# Live transcript (draft)\n\nLines appear a few seconds after they are said. Lines say Me (your microphone) or Others; after Stop the final transcript.md tells the speakers apart and takes the call heard through your speakers out of Me.\n\n"
         try? header.write(to: output, atomically: true, encoding: .utf8)
         try? Data().write(to: jsonOutput, options: .atomic)
         worker = Task.detached(priority: .userInitiated) { [self] in
@@ -129,14 +125,6 @@ final class LiveTranscriber: @unchecked Sendable {
             vad = try await VadManager(modelDirectory: home.vad)
             models = try await AsrModels.downloadAndLoad(to: home.asr, version: .ultra)
             asr = AsrManager(config: .default)
-            do {
-                let config = Nemotron3Config.fast
-                diarizer = Nemotron3Diarizer(
-                    config: config, models: try await Nemotron3Models.loadFromHuggingFace(config: config, cacheDirectory: home.nemotron))
-                setStatus(labels: true)
-            } catch {
-                note("live: no speaker labels (\(error))")
-            }
             setStatus(ready: true)
             note(String(format: "live: models ready in %.1fs", Date().timeIntervalSince(started)))
         } catch {
@@ -182,16 +170,6 @@ final class LiveTranscriber: @unchecked Sendable {
         s.pending += samples
         s.buffer += samples
         streams[chunk.source] = s
-        if chunk.source == .others, let diarizer {
-            do {
-                diarizer.appendAudio(samples)
-                for result in try diarizer.processBufferedAudio() { timeline.append(result.probabilities) }
-            } catch {
-                note("live: speaker labels off (\(error))")
-                self.diarizer = nil
-                setStatus(labels: false)
-            }
-        }
         while streams[chunk.source]!.pending.count >= Self.chunk {
             try await step(chunk.source)
         }
@@ -245,9 +223,6 @@ final class LiveTranscriber: @unchecked Sendable {
     }
 
     private func close(_ source: Source) async throws {
-        if source == .others, let diarizer {
-            for result in (try? diarizer.finishStream()) ?? [] { timeline.append(result.probabilities) }
-        }
         let s = streams[source]!
         if !s.pending.isEmpty {
             try await step(source, padded: s.pending + [Float](repeating: 0, count: Self.chunk - s.pending.count))
@@ -326,8 +301,6 @@ final class LiveTranscriber: @unchecked Sendable {
             // whole turn.)
             let need = line.source == .me ? line.end : line.start
             guard final || frontier(other) >= need else { break }
-            // An "Others" line also waits for the diarizer to reach its end (~1 s behind the audio).
-            if !final, line.source == .others, diarizer != nil, timeline.seconds < line.end { break }
             count += 1
         }
         guard count > 0 else { return }
@@ -342,18 +315,17 @@ final class LiveTranscriber: @unchecked Sendable {
                 guard let first = kept.first, let last = kept.last else { continue }
                 line = Line(source: .me, start: first.startTime, end: last.endTime, words: kept)
             }
-            for (label, words) in labelled(line) {
-                let said = words.map(\.word).joined(separator: " ")
-                text += "[\(stamp(words[0].startTime))] **\(label):** \(said)\n\n"
-                let object: [String: Any] = [
-                    "start": (words[0].startTime * 100).rounded() / 100, "end": (words.last!.endTime * 100).rounded() / 100,
-                    "speaker": label, "text": said,
-                ]
-                if let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) {
-                    json.append(data)
-                    json.append(0x0A)
-                    written += 1
-                }
+            let label = line.source.rawValue, words = line.words
+            let said = words.map(\.word).joined(separator: " ")
+            text += "[\(stamp(words[0].startTime))] **\(label):** \(said)\n\n"
+            let object: [String: Any] = [
+                "start": (words[0].startTime * 100).rounded() / 100, "end": (words.last!.endTime * 100).rounded() / 100,
+                "speaker": label, "text": said,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) {
+                json.append(data)
+                json.append(0x0A)
+                written += 1
             }
             delays.append(now.timeIntervalSince(clockStart) - line.end)
             if ProcessInfo.processInfo.environment["MLISTEN_DEBUG"] != nil {
@@ -373,29 +345,10 @@ final class LiveTranscriber: @unchecked Sendable {
         othersWords.removeAll { $0.endTime < (ready.map(\.start).min() ?? 0) - 30 }
     }
 
-    /// Same rule as the final pass: a mic word the system audio says within 1.5 s, next to another
-    /// such word, is the call heard through the speakers.
-    /// A line split where the speaker changes; "Me" lines and unlabelled ones stay whole.
-    private func labelled(_ line: Line) -> [(String, [WordTiming])] {
-        guard line.source == .others, diarizer != nil || timeline.frameCount > 0 else {
-            return [(line.source.rawValue, line.words)]
-        }
-        var runs: [(String, [WordTiming])] = []
-        for word in line.words {
-            let slot = timeline.speaker(start: word.startTime, end: word.endTime) ?? lastSlot
-            lastSlot = slot
-            let label = slot.map(SpeakerTimeline.label) ?? Source.others.rawValue
-            if let last = runs.last, last.0 == label {
-                runs[runs.count - 1].1.append(word)
-            } else {
-                runs.append((label, [word]))
-            }
-        }
-        return runs
-    }
-
     static func norm(_ w: String) -> String { w.lowercased().filter { $0.isLetter || $0.isNumber } }
 
+    /// A mic word the system audio says within 1.5 s, next to another such word, is the call heard
+    /// through the speakers. A rough live check only; the final pass uses EchoGate.
     private func withoutEcho(_ words: [WordTiming]) -> [WordTiming] {
         let norm = Self.norm
         let heard = words.map { word -> Bool in

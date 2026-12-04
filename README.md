@@ -35,7 +35,8 @@ The recorder is ad-hoc signed and not notarized. A Mac managed by an organisatio
 ## Use
 
 - **Tell people you're recording.**
-- **Wear headphones.** Without them your microphone hears the call too. Listen drops those echoed words, but live lines then lag 4 to 12 seconds.
+- **Headphones help.** Without them your microphone hears the call too. The final transcript takes that echo out of "Me" (it compares your microphone with what the Mac played), but the live draft catches only part of it, and live lines lag 4 to 12 seconds.
+- **The live transcript says Me or Others only.** You know who is talking while the meeting runs; the final transcript, written after Stop, tells the speakers apart. **Transcribe again** on a meeting writes its final transcript again, for example with a newer recorder.
 - **Record and Stop** are in the panel. Recording starts from the panel on the desktop app, or with `ccc listen start` in a shell tab. `ccc listen start` is refused from a Claude tab, so a prompt Claude reads cannot turn the microphone on with one command. `ccc listen stop` works from anywhere.
 - **One recording at a time** per Mac. Every window shows the running recording and the folder it saves to.
 - **After Stop**, the window that started the recording writes the final transcript. If that window was closed meanwhile, the meeting shows **Transcribe** in the list.

@@ -17,6 +17,17 @@ Origin: a spike in `~/Projects/meeting-listener` (2026-12-03), tested with synth
 - D3. Version 0.1: record and stop, the **live transcript in the panel during the meeting**, the stored artifacts (both
   audio streams in full, the live draft, the final transcript), and **Ask Claude** on a finished meeting.
 - D4. Name: **Listen**, id `bronos.listen`.
+- D5. (0.2, Oleg 2026-12-04, after his first real meeting) The live transcript and the final pass are two jobs. Live
+  is for reading along: "during the meeting I know who is talking", so it says `Me` or `Others` only and has no speaker
+  model. The final pass, after Stop, is where accuracy matters: "once it wrongly marked ME then Claude can not
+  understand why it was me". His meeting was on the MacBook's speakers: the mic heard the call ~50 ms late and 104
+  "Me" lines were mostly the others' words, which the 0.1 text match (a mic word the call said within 1.5 s) missed.
+  The final pass now tells his voice from the call by an echo canceller run as a detector (`EchoGate.swift`): it
+  learns the speakers-to-mic path from `them.wav`, and a mic word stays when most of its sound survives the
+  subtraction (0.7 and up; 0.4 to 0.8 when the call did not say the same word, and below 0.6 only within 2 s of
+  his clear speech). The cancelled audio is never transcribed (tried: leftover echo became 184 lines of garbage). On
+  that meeting: 27 "Me" lines, every turn of his kept, no echoed fragment left but three one-word lines; a few of his
+  words lost where someone talked over him. Thresholds come from that one meeting.
 
 ## Parts
 
@@ -48,7 +59,7 @@ Binary: `<app>/Contents/MacOS/listen-recorder`. `<home>` is the plugin's `ctx.ap
   - `<out>/state.json`, replaced atomically every 2 s (also while waiting for the permission prompts): `{ version,
     state: "starting" | "recording" | "stopping" | "stopped" | "failed" | "refused", pid, startedAt (ISO),
     heartbeat (ISO), heartbeatMs (epoch ms), seconds (recorded so far), maxSeconds, levels: { them, me } (RMS dBFS
-    over the last 2 s; absent before the first reading), live: { ready, labels, lines }, reason?, error? }`.
+    over the last 2 s; absent before the first reading), live: { ready, lines }, reason?, error? }`.
     `reason` after a stop: `stop` (the stop file), `signal`, `max-duration`. A final state (`stopped`, `failed`,
     `refused`) has no heartbeat after it.
   - Stop: the host creates `<out>/stop`; the recorder polls for it every 0.5 s (SIGINT and SIGTERM work too). No pid is
@@ -56,13 +67,12 @@ Binary: `<app>/Contents/MacOS/listen-recorder`. `<home>` is the plugin's `ctx.ap
   - `--max-minutes` (default 240): stops by itself, `reason: "max-duration"`, so a recording forgotten after the cockpit
     quit does not hold the microphone for days.
   - Writes `me.wav` (microphone) and `them.wav` (all system audio, a Core Audio process tap), 16 kHz mono 16-bit, on one
-    clock; `live.jsonl` (one JSON line per live line: `{ start, end, speaker, text }`, `speaker` is `Me`, `Speaker N` or
-    `Others`), `live.md` (the same for people), `record.log`, `session.json`.
+    clock; `live.jsonl` (one JSON line per live line: `{ start, end, speaker, text }`, `speaker` is `Me` or `Others`, D5), `live.md` (the same for people), `record.log`, `session.json`.
 - `transcribe --home <home> <meetingDir>`: the final pass (VAD regions decoded one by one with Parakeet Ultra, speakers
-  by Nemotron 3 Diarization offline, echo words dropped) into `transcript.md` and `transcript.json`. Prints
+  by Nemotron 3 Diarization offline, the call heard through the speakers taken out of `Me` by `EchoGate`, D5) into `transcript.md` and `transcript.json`. Prints
   `progress: <step>` lines and a last summary line; exit 0 on success.
 - `prepare --home <home>`: downloads and compiles every model into `<home>/models` (Parakeet Ultra, Silero VAD,
-  Nemotron 3 `offline` and `fast`), printing `progress: <model>` lines. Idempotent; safe to re-run after an interruption.
+  Nemotron 3 `offline`), printing `progress: <model>` lines. Idempotent; safe to re-run after an interruption.
 - `version`: prints the recorder version.
 
 ## The host
@@ -89,7 +99,8 @@ Binary: `<app>/Contents/MacOS/listen-recorder`. `<home>` is the plugin's `ctx.ap
 
 ## Known limits (from the spike)
 
-Tested with synthetic voices only. Nemotron 3 has 8 speaker slots: past 8 people a label covers two (words unaffected).
-Without headphones the microphone hears the call: echo words are dropped, live lines lag 4-12 s. A device switch
+Nemotron 3 has 8 speaker slots: past 8 people a label covers two (words unaffected); on a real meeting of about 7 it
+found 8. Without headphones the microphone hears the call: the final pass takes it out of `Me` (D5); the live draft only
+drops echoed words its rough text match catches, and its lines lag 4-12 s. A device switch
 mid-recording is untested. The recorder is ad-hoc signed and not notarized: a managed Mac may refuse it, and the
 plugin must say at which step.

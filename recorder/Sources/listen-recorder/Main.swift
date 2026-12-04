@@ -2,7 +2,7 @@ import FluidAudio
 import Foundation
 
 /// The recorder's version: the plugin pins it (lib/pins.js) and checks it after Install.
-let recorderVersion = "0.1.0"
+let recorderVersion = "0.2.0"
 
 /// Where every model lives: `<home>/models`, `<home>` being the plugin's own data folder. Never
 /// FluidAudio's default (~/Library/Application Support/FluidAudio): Remove in the plugin must be
@@ -93,7 +93,7 @@ struct Main {
 
 enum Prepare {
     /// `prepare`: downloads and compiles every model the recorder uses, so the first meeting does not
-    /// wait on a gigabyte of downloads and the Neural Engine compile (Nemotron's first load took 14 s).
+    /// wait on a gigabyte of downloads and the Neural Engine compile (Nemotron's first load took 22 s).
     /// Idempotent: FluidAudio skips what is already there and complete.
     static func run(_ home: Home) async throws {
         try FileManager.default.createDirectory(at: home.models, withIntermediateDirectories: true)
@@ -111,9 +111,6 @@ enum Prepare {
         }
         try await step("speaker model for the final transcript (Nemotron 3 offline)") {
             _ = try await Nemotron3Models.loadFromHuggingFace(config: .offline, cacheDirectory: home.nemotron)
-        }
-        try await step("speaker model for live labels (Nemotron 3 fast)") {
-            _ = try await Nemotron3Models.loadFromHuggingFace(config: .fast, cacheDirectory: home.nemotron)
         }
         print("ready")
     }

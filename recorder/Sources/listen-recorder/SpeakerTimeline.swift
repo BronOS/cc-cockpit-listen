@@ -2,7 +2,7 @@ import FluidAudio
 import Foundation
 
 /// Nemotron 3 Diarization's output: per 10 ms frame, an activity probability for each of 8 speaker
-/// slots, numbered in order of first appearance. Used by both passes to put a speaker on each word.
+/// slots, numbered in order of first appearance. The final pass uses it to put a speaker on each word.
 ///
 /// Past 8 people the model has no slot left and puts a new voice into an existing one: the words are
 /// all still there (speech is found and decoded separately), only that label covers two people.

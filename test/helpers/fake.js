@@ -116,7 +116,7 @@ function writeState(dir, st, now = Date.now()) {
     heartbeatMs: now,
     seconds: 30,
     levels: { them: -20, me: -30 },
-    live: { ready: true, labels: false },
+    live: { ready: true },
     ...st,
   }
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(body))

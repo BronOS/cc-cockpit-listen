@@ -135,7 +135,6 @@ function createListen(ctx, deps = {}) {
       seconds: Math.floor(st.seconds),
       levels: st.levels,
       liveReady: st.live.ready,
-      labels: st.live.labels,
       warnings: live && live.out === cur.out ? live.watch.warnings(st) : { them: false, me: false },
     }
   }

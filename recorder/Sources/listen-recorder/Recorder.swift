@@ -133,7 +133,7 @@ final class Recorder {
             "seconds": recordingSince.map { (now.timeIntervalSince($0) * 10).rounded() / 10 } ?? 0,
             "maxSeconds": maxSeconds,
             "levels": levels,
-            "live": ["ready": status?.ready ?? false, "labels": status?.labels ?? false, "lines": status?.lines ?? 0],
+            "live": ["ready": status?.ready ?? false, "lines": status?.lines ?? 0],
         ]
         if let reason { object["reason"] = reason }
         if let errorText { object["error"] = errorText }

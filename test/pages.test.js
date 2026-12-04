@@ -37,7 +37,7 @@ test('panel: warnings, the recording line, meeting rows and their actions', () =
   assert.equal(P.meetingMeta({ seconds: 2530, transcript: true }), '42:10 · transcript')
   assert.equal(P.meetingMeta({ seconds: 10, draft: true, state: 'failed' }), '0:10 · live draft only · the recording failed')
   assert.equal(P.meetingMeta({ live: true, audio: true }), 'recording now · no transcript')
-  assert.deepEqual(P.meetingActions({ transcript: true, draft: true, audio: true }), ['view', 'ask', 'reveal', 'trash'])
+  assert.deepEqual(P.meetingActions({ transcript: true, draft: true, audio: true }), ['view', 'ask', 'retranscribe', 'reveal', 'trash'])
   assert.deepEqual(P.meetingActions({ draft: true, audio: true }, { remote: true }), ['view', 'transcribe', 'trash'])
   assert.deepEqual(P.meetingActions({ draft: true, audio: true }, { busy: true }), ['view', 'reveal', 'trash'])
   assert.deepEqual(P.meetingActions({ audio: true, live: true }), ['reveal'])

@@ -1,7 +1,7 @@
 import FluidAudio
 import Foundation
 
-/// `listen-recorder transcribe --home <dir> <meeting dir>`: `me.wav` → "Me" words, `them.wav` → words
+/// `listen-recorder transcribe --home <dir> <meeting dir>`: `me.wav` → "Me" words (the call heard through the speakers taken out by EchoGate), `them.wav` → words
 /// split by speaker (Nemotron 3 Diarization, offline preset), merged on the shared clock into
 /// `transcript.md` and `transcript.json`. Everything runs on this Mac, with the models `prepare` put
 /// in `<home>/models`. Prints `progress: <step>` lines for the plugin.
@@ -69,13 +69,40 @@ enum Transcriber {
         var themWords = try await words(asr, models, themSamples, themRegions)
         assign(&themWords, speakerOf)
 
-        // Without headphones the mic hears the call too. My speech and that echo run together into one
-        // voice-activity region, so the check is per word: a mic word the system stream says within
-        // 1.5 s, next to another such word, is the echo. One matching word alone is kept: people reply
-        // with the word they just heard ("Any blockers?" "No blockers").
-        let heard = meWords.map { isEcho($0, themWords) }
+        // Without headphones the mic hears the call too (a real meeting on laptop speakers: about 50 ms
+        // late, and 104 "Me" lines of which most were the others' words). EchoGate subtracts the call,
+        // known from them.wav, and a mic word stays only when most of its speech survived that. The
+        // word's span is widened by 0.3 s for the judgement: a short word alone has few frames, and in
+        // that meeting its own frames lost 35 of 633 of the person's words at 0.5, the widened span 17
+        // at 0.4 (several of those were someone talking over them), with none of 145 echoed words kept.
+        // It replaced a text match (a mic word the system stream also said within 1.5 s), which missed
+        // most echo: the recogniser hears the echoed copy differently.
+        progress("separating your voice from the speakers")
+        let gate = EchoGate(me: meSamples, them: themSamples)
+        let scores = meWords.map { gate.mine(start: $0.start - 0.3, end: $0.end + 0.3) }
+        if let dump = ProcessInfo.processInfo.environment["LISTEN_ECHO_DUMP"] {
+            // Calibration only: each mic word with its score (-1: no speech frame to judge).
+            let rows = meWords.indices.map { i -> [String: Any] in
+                ["text": meWords[i].text, "start": meWords[i].start, "end": meWords[i].end, "mine": scores[i] ?? -1]
+            }
+            try JSONSerialization.data(withJSONObject: rows).write(to: URL(fileURLWithPath: dump))
+        }
+        // Clear cases go by the score alone. In between (0.4 to 0.8) were mostly loud moments where the
+        // filter's ~10 dB was not enough ("soul.", "change. No,", "work." echoing the speaker that
+        // second). Such a word goes when the call said the same word within 1.5 s; otherwise it stays
+        // only next to the person's clear speech (within 2 s of a word scoring 0.7) or at 0.6 and up.
+        // The leftovers that rule took out were the call heard differently ("En hier?" for "And uh you
+        // win here?", "Andre,", "crit"); the person's own short replies scored higher ("Okay." 0.8) or
+        // came right before their own turn ("Yeah," 0.46). Dropping an echoed word loses nothing: it is
+        // in the transcript under the person who said it.
+        let clear = meWords.indices.filter { (scores[$0] ?? 0) >= 0.7 }.map { meWords[$0].start }
         let mine = meWords.indices.filter { i in
-            !(heard[i] && ((i > 0 && heard[i - 1]) || (i + 1 < heard.count && heard[i + 1])))
+            guard let score = scores[i] else { return true }
+            if score < 0.4 { return false }
+            if score < 0.8 && isEcho(meWords[i], themWords) { return false }
+            if score >= 0.6 { return true }
+            let t = meWords[i].start
+            return clear.contains { $0 != t && abs($0 - t) <= 2 }
         }.map { meWords[$0] }
         let echoDropped = meWords.count - mine.count
         let meUtterances = group(mine)
@@ -87,7 +114,7 @@ enum Transcriber {
 
         print(
             String(
-                format: "%d lines (%d mine, %d others', %d echo words dropped), %d speakers besides you; "
+                format: "%d lines (%d mine, %d others', %d mic words were the call), %d speakers besides you; "
                     + "split %.1fs, total %.1fs for %.0fs of audio",
                 all.count, meUtterances.count, themUtterances.count, echoDropped, others.count,
                 splitSeconds, Date().timeIntervalSince(clock), Double(max(meSamples.count, themSamples.count)) / 16_000))
@@ -173,13 +200,15 @@ enum Transcriber {
         return out
     }
 
+    /// The call said this word within 1.5 s (the echo arrives ~50 ms late; the recogniser's timings
+    /// of the two copies differ by more).
     private static func isEcho(_ word: Word, _ others: [Word]) -> Bool {
-        let w = normalize(Substring(word.text))
+        let w = normalize(word.text)
         guard !w.isEmpty else { return false }
-        return others.contains { abs($0.start - word.start) < 1.5 && normalize(Substring($0.text)) == w }
+        return others.contains { abs($0.start - word.start) < 1.5 && normalize($0.text) == w }
     }
 
-    private static func normalize(_ word: Substring) -> String {
+    private static func normalize(_ word: String) -> String {
         word.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 

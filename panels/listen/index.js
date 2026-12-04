@@ -251,7 +251,7 @@
       page.viewing = { name: m.name, date: m.date, loading: true }
       render()
     }
-    post({ type: a, name: m.name })
+    post({ type: a === 'retranscribe' ? 'transcribe' : a, name: m.name })
   }
 
   // ---- the transcript viewer ----
