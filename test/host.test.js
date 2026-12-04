@@ -10,6 +10,8 @@ const path = require('node:path')
 const { createListen } = require('../host')
 const I = require('../lib/install')
 const { tmp, cleanup, settle, until, fakeCtx, fakeInstall, fakeProcesses, writeState, writeCurrent, testPin, fakeFetch } = require('./helpers/fake')
+// The plugin's own version, as `ccc listen status` prints it (a release bumps plugin.json only).
+const VERSION_RE = require('../plugin.json').version.replace(/\./g, '\\.')
 
 const MAC = { platform: 'darwin', arch: 'arm64', release: '24.1.0' }
 const hosts = []
@@ -251,7 +253,7 @@ test('ccc listen status: versions, install state, the recording and its log, con
   writeCurrent(f.home, out)
   fs.writeFileSync(path.join(out, 'record.log'), Array.from({ length: 15 }, (_, i) => `line ${i}`).join('\n') + '\n\u001b]0;title\u0007evil\n')
   const s = (await f.ccc(['status'])).stdout
-  assert.match(s, /^Listen 0\.1\.0, recorder 0\.1\.0 pinned/)
+  assert.match(s, new RegExp(`^Listen ${VERSION_RE}, recorder 0\\.1\\.0 pinned`))
   assert.match(s, /Install: recorder 0\.1\.0 installed/)
   assert.match(s, /Recording: recording, 1:15 into .*2026-12-03_100000/)
   assert.match(s, /levels: them -22\.5 dBFS, me -41\.0 dBFS/)
@@ -262,7 +264,7 @@ test('ccc listen status: versions, install state, the recording and its log, con
   assert.match((await f.ccc([])).stdout, /^Listen /)
   // The panel's Diagnostics shows the same text, to the owner only.
   await f.panel({ type: 'diagnostics' }, 'desktop', 'owner')
-  assert.match(f.postsTo('desktop').pop().text, /^Listen 0\.1\.0, recorder 0\.1\.0 pinned[\s\S]*line 14/)
+  assert.match(f.postsTo('desktop').pop().text, new RegExp(`^Listen ${VERSION_RE}, recorder 0\\.1\\.0 pinned[\\s\\S]*line 14`))
   await f.panel({ type: 'diagnostics' }, 'web:5', 'read')
   assert.deepEqual(f.postsTo('web:5'), [{ type: 'guest' }])
 })
