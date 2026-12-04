@@ -9,7 +9,7 @@ Transcription runs on your Mac. Only what you send to Claude leaves it.
 ## Install
 
 1. Install Listen from the Plugins page and enable it in a project.
-2. Open Settings › Plugins › Listen and press **Install**. This downloads two things into the plugin's own folder, and nothing into your system:
+2. Open the Listen panel (or Settings › Plugins › Listen) and press **Install**. This downloads two things into the plugin's own folder, and nothing into your system:
    - the recorder, a small app called "Listen Recorder", pinned by size and SHA-256;
    - about 1 GB of speech models.
 
