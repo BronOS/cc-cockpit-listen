@@ -20,8 +20,8 @@
     "cli": [
       {
         "name": "listen",
-        "summary": "Listen: stop a recording and show the recorder's state and log (status); Record is in the Listen panel",
-        "usage": "listen stop | status | help"
+        "summary": "Listen: record a meeting (start, stop) and show the recorder's state and log (status)",
+        "usage": "listen start | stop | status | help"
       }
     ],
     "settings": {

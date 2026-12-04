@@ -69,18 +69,18 @@ test('server mode never starts a recording, from the panel or ccc', async () => 
   const r = await f.ccc(['start'])
   assert.equal(recordCalls(f).length, 0)
   assert.equal(r.code, 1)
-  assert.match(f.postsTo('desktop').pop().text, /desktop app only/)
+  assert.match(r.stderr, /desktop app only/)
 })
 
-test('ccc listen start is refused from every caller (a guest\'s shell has no tabId either); stop works from a Claude tab', async () => {
+test('ccc listen start is refused from a Claude tab and allowed from a shell; stop works from a Claude tab', async () => {
   const f = setup()
-  for (const call of [{ tabId: 'tab-7' }, undefined]) {
-    const r = await f.ccc(['start'], call)
-    assert.equal(r.code, 1)
-    assert.match(r.stderr, /not available.*Record in the Listen panel/)
-  }
+  const fromTab = await f.ccc(['start'], { tabId: 'tab-7' })
+  assert.equal(fromTab.code, 1)
+  assert.match(fromTab.stderr, /refused from a Claude tab/)
   assert.equal(recordCalls(f).length, 0)
-  await f.panel({ type: 'record' }, 'desktop', 'owner')
+  const fromShell = await f.ccc(['start'])
+  assert.equal(fromShell.code, undefined)
+  assert.match(fromShell.stdout, /^Recording into .*Meetings/)
   assert.equal(recordCalls(f).length, 1)
   const out = path.dirname(path.join(f.meetings, 'x'))
   const stop = await f.ccc(['stop'], { tabId: 'tab-7' })
@@ -88,7 +88,7 @@ test('ccc listen start is refused from every caller (a guest\'s shell has no tab
   const dir = fs.readdirSync(out).map((n) => path.join(out, n))[0]
   assert.ok(fs.existsSync(path.join(dir, 'stop')))
   assert.equal((await f.ccc(['bogus'])).code, 2)
-  assert.doesNotMatch((await f.ccc(['help'])).stdout, /ccc listen start/)
+  assert.match((await f.ccc(['help'])).stdout, /ccc listen start/)
 })
 
 test('not installed: Record says where to install', async () => {

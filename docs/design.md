@@ -72,9 +72,10 @@ Binary: `<app>/Contents/MacOS/listen-recorder`. `<home>` is the plugin's `ctx.ap
   `{ recorder: <version> }` is written last, so an interrupted install is simply "not installed" and Install resumes.
   Remove deletes `<home>/runtime` and `<home>/models`.
 - Recording is the person's act: Record is accepted only from the owner's desktop view of the panel (never a browser
-  view or a guest), never in server mode. There is no `ccc listen start`: a `tabId` check kept Claude tabs out, but a
-  write guest's shell tab calls `ccc` with no `tabId` too (review, 2026-12-04). Install is the same click (panel or
-  settings page, desktop window). Stop is allowed from anywhere.
+  view or a guest), never in server mode; `ccc listen start` is refused when called from a Claude tab (the call carries
+  a `tabId`). Not a wall (any shell, a write guest's included, can run the recorder itself; Oleg 2026-12-04: no
+  security issue), it keeps a prompt-injected Claude from starting one with a single command. Install is a click in the
+  desktop window (panel or settings page). Stop is allowed from anywhere.
 - The meetings folder (D2): absolute, `~/...`, or relative to the project folder. Its description warns that a folder
   inside a git repo can get the audio committed; the plugin never edits `.gitignore`.
 - Live: the host tails `<out>/live.jsonl` and `state.json` (1 s) and posts new lines and the state to the panel.

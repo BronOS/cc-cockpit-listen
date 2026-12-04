@@ -31,6 +31,7 @@ const PANEL = 'listen'
 const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
+const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
 const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'transcribe', 'diagnostics'])
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
@@ -625,10 +626,15 @@ function createListen(ctx, deps = {}) {
           const res = stopRecording()
           return res.ok ? { stdout: res.message + '\n' } : { stderr: res.message + '\n', code: 1 }
         }
-        // start: refused from every caller. A tabId check only kept Claude tabs out: a write guest's shell tab
-        // (or a script) calls ccc with no tabId too, and the CLI cannot tell the person from them (review,
-        // 2026-12-04). Turning the microphone on is the Record button in the desktop window only.
-        return { stderr: 'ccc listen start is not available: recording is your own act. Press Record in the Listen panel of the desktop window.\n', code: 1 }
+        // start: never from a Claude tab (the app sets tabId from the caller's session token, not its arguments). Not a
+        // wall: any shell, a write guest's included, can run the recorder app itself; it keeps a prompt-injected Claude
+        // from turning the microphone on with one command (as the cockpit's own shell-only ccc web).
+        if (call && call.tabId) {
+          return { stderr: 'ccc listen start is refused from a Claude tab: recording is your own act. Press Record in the Listen panel, or run it in a shell tab.\n', code: 1 }
+        }
+        const res = await startRecording(deps.cliStartWaitMs ?? CLI_START_WAIT_MS)
+        if (!res.ok) return { stderr: res.message + '\n', code: 1 }
+        return { stdout: (res.pending ? res.message : `Recording into ${res.out}. Stop with ccc listen stop or the Listen panel.`) + '\nTell the people in the meeting that you are recording.\n' }
       })
     )
   }
