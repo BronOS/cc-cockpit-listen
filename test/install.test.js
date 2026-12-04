@@ -185,3 +185,36 @@ test('installed() needs the pinned version and the binary; Remove deletes runtim
   assert.ok(!fs.existsSync(L.runtime) && !fs.existsSync(L.models))
   assert.ok(fs.existsSync(path.join(home, 'storage.json')))
 })
+
+test('a lock left by an earlier load of the plugin in this host process is free (a reload mid-install)', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const F = require('../lib/files')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-orphan-'))
+  const p = path.join(dir, 'install.lock')
+  // What an earlier load wrote: this pid, an id this load never took, fresh.
+  fs.writeFileSync(p, JSON.stringify({ id: 'feedfacefeedface', pid: process.pid, at: Date.now(), what: 'install' }))
+  assert.equal(F.lockHolder(p, 60000), null)
+  const id = F.takeLock(p, 60000, 'install')
+  assert.ok(id)
+  // Our own lock is held; another process's fresh lock is held too.
+  assert.ok(F.lockHolder(p, 60000))
+  F.releaseLock(p, id)
+  fs.writeFileSync(p, JSON.stringify({ id: 'abcdabcdabcdabcd', pid: process.pid + 1, at: Date.now(), what: 'install' }))
+  assert.ok(F.lockHolder(p, 60000))
+  assert.equal(F.takeLock(p, 60000, 'install'), null)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('runLines settles at once on abort, even when the child never reports its exit (the plugin stopped)', async () => {
+  const { runLines } = require('../lib/proc')
+  let killed = 0
+  const child = { pid: 1, write() {}, end() {}, onData() {}, onStderr() {}, onExit() {}, kill: () => killed++ }
+  const ac = new AbortController()
+  const p = runLines({ spawn: () => child }, ['/bin/x'], { signal: ac.signal })
+  ac.abort()
+  const r = await p
+  assert.equal(r.signal, 'aborted')
+  assert.equal(killed, 1)
+})

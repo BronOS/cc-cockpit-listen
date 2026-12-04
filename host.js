@@ -75,6 +75,8 @@ function createListen(ctx, deps = {}) {
   let lastHeader
   let ticks = 0
   let disposed = false
+  // Aborted when the plugin stops: a running install or transcription ends at once and lets go of its lock.
+  const stopping = new AbortController()
 
   // ---------- posting, to the owner's views only ----------
 
@@ -300,6 +302,7 @@ function createListen(ctx, deps = {}) {
     toViews(stateMessage(currentRec()))
     try {
       const res = await R.transcribe({
+        signal: stopping.signal,
         home,
         binary: L.binary,
         dir,
@@ -489,6 +492,7 @@ function createListen(ctx, deps = {}) {
     pushPage()
     try {
       const marker = await I.installLocked({
+        signal: stopping.signal,
         home,
         pin,
         processes: ctx.processes,
@@ -651,6 +655,7 @@ function createListen(ctx, deps = {}) {
     },
     dispose() {
       disposed = true
+      stopping.abort()
       for (const d of disposers.splice(0)) {
         try {
           d()
