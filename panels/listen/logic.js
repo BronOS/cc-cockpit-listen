@@ -73,7 +73,7 @@ function meetingMeta(m) {
 /**
  * The actions a meeting row offers: view (a transcript or the draft), ask (a transcript), reveal (on the desktop
  * only: Finder is the host's), transcribe (audio, no transcript, not being recorded or transcribed, none running in
- * this window).
+ * this window), trash (not while it is recorded or transcribed; the host checks again).
  */
 function meetingActions(m, { remote = false, busy = false } = {}) {
   const a = []
@@ -81,10 +81,11 @@ function meetingActions(m, { remote = false, busy = false } = {}) {
   if (m.transcript) a.push('ask')
   if (!m.transcript && m.audio && !m.live && !m.transcribing && !busy) a.push('transcribe')
   if (!remote) a.push('reveal')
+  if (!m.live && !m.transcribing) a.push('trash')
   return a
 }
 
-const ACTION_LABELS = { view: 'View transcript', ask: 'Ask Claude', transcribe: 'Transcribe', reveal: 'Reveal in Finder' }
+const ACTION_LABELS = { view: 'View transcript', ask: 'Ask Claude', transcribe: 'Transcribe', reveal: 'Reveal in Finder', trash: 'Move to Trash' }
 
 /** True when a scroller is at (or within a few px of) its end: new lines then keep it there. */
 function atBottom(scrollTop, clientHeight, scrollHeight) {

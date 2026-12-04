@@ -219,9 +219,31 @@
     for (const m of page.meetings) {
       const acts = L.meetingActions(m, { remote: ccPanel.view.remote, busy })
       list.appendChild(el('li', { class: 'cc-row', tabindex: '0' }, el('div', { class: 'cc-row-main' }, el('span', { class: 'cc-row-title', text: m.date }), el('span', { class: 'cc-row-meta', text: L.meetingMeta(m) }))))
-      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => button(L.ACTION_LABELS[a], () => act(a, m), a === 'ask' ? '' : 'cc-ghost'))))
+      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => (a === 'trash' ? trashButton(m) : button(L.ACTION_LABELS[a], () => act(a, m), a === 'ask' ? '' : 'cc-ghost')))))
     }
     box.replaceChildren(list)
+  }
+
+  // Move to Trash asks first, in place: the first click turns the button into "Confirm: Move to Trash" for 4 s, the
+  // second sends it (the style guide: a destructive action asks first). The Trash itself is the undo.
+  function trashButton(m) {
+    let armed = null
+    const b = button(L.ACTION_LABELS.trash, () => {
+      if (armed) {
+        clearTimeout(armed)
+        armed = null
+        b.disabled = true
+        return post({ type: 'trash', name: m.name })
+      }
+      b.textContent = 'Confirm: Move to Trash'
+      b.className = 'cc-danger'
+      armed = setTimeout(() => {
+        armed = null
+        b.textContent = L.ACTION_LABELS.trash
+        b.className = 'cc-ghost'
+      }, 4000)
+    }, 'cc-ghost', 'Move this meeting\'s folder (audio and transcripts) to the Trash')
+    return b
   }
 
   function act(a, m) {

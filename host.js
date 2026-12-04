@@ -32,7 +32,7 @@ const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
 const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
-const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'transcribe', 'diagnostics'])
+const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics'])
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -412,6 +412,21 @@ function createListen(ctx, deps = {}) {
         const r = await ctx.exec(['/usr/bin/open', '-R', t.dir], { timeoutMs: 10000 }).catch((e) => ({ code: 1, stderr: why(e) }))
         if (r.code !== 0) notice(view, 'Finder did not open: ' + oneLine(r.stderr || '', 200), true)
         return
+      }
+      case 'trash': {
+        // The meeting's folder to the Trash (Oleg 2026-12-04), never deleted outright: the Trash is the undo. Only a
+        // folder the list shows (a meeting name, a real folder in this project's meetings folder, no link), and not
+        // while it is recorded or transcribed.
+        const t = meetingOf(m)
+        if (t.error) return notice(view, t.error, true)
+        const cur = currentRec()
+        if (cur && cur.live && path.resolve(cur.out) === path.resolve(t.dir)) return notice(view, 'It is being recorded: stop it first.', true)
+        if (running.has(t.dir) || R.transcribing(home, t.dir, now())) return notice(view, 'It is being transcribed: wait for it to end.', true)
+        const res = await M.trash(t.dir, { exec: ctx.exec })
+        if (!res.ok) return notice(view, res.message, true)
+        if (live && live.out === t.dir) live = null
+        toViews(meetingsMessage())
+        return notice(view, 'Moved to the Trash.', false)
       }
       case 'transcribe': {
         const t = meetingOf(m)

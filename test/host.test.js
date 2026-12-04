@@ -195,6 +195,25 @@ test('Reveal in Finder: open -R on the meeting folder, desktop only', async () =
   assert.deepEqual(f.execCalls, [['/usr/bin/open', '-R', dir]])
 })
 
+test('Move to Trash: the trash command on a listed meeting only, never while it records; the list is sent again', async () => {
+  const f = setup()
+  const name = '2026-12-02_090000'
+  const dir = path.join(f.meetings, name)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  await f.panel({ type: 'trash', name: '../x' }, 'desktop', 'owner')
+  await f.panel({ type: 'trash', name: '2026-12-09_090000' }, 'desktop', 'owner')
+  assert.equal(f.execCalls.length, 0, 'not a meeting name, or no such folder')
+  await f.panel({ type: 'trash', name }, 'desktop', 'guest-ish')
+  assert.equal(f.execCalls.length, 0, 'not for a guest')
+  await f.panel({ type: 'trash', name }, 'desktop', 'owner')
+  const call = f.execCalls.find((a) => /trash$/.test(a[0]))
+  if (fs.existsSync('/usr/bin/trash')) {
+    // The fake exec leaves the folder: the host must not claim it moved.
+    assert.deepEqual(call, ['/usr/bin/trash', '-s', dir])
+    assert.match(f.postsTo('desktop').pop().text, /did not move it/)
+  }
+})
+
 test('the settings page installs (fake download and recorder) and shows the state; Remove asks nothing of a running recording', async () => {
   const ZIP = Buffer.from('a zip for the host test, long enough for a few chunks')
   const pin = testPin(ZIP)
