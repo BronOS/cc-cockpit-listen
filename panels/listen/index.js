@@ -57,11 +57,36 @@
       else if (mode === 'guest') main.appendChild(empty('Listen is the owner\'s: recordings are not shown to guests.'))
       else if (mode === 'server') main.appendChild(empty('Listen records on the desktop app only: in server mode the microphone would be the server\'s.'))
       else if (mode === 'unsupported') main.appendChild(empty(page.st.unsupported))
-      else if (mode === 'install') main.appendChild(empty('The recorder is not installed. Install it in Settings › Plugins › Listen (the gear in this panel\'s header takes you there): a small recorder app and about 1 GB of speech models, all on this Mac.'))
+      else if (mode === 'install') main.appendChild(el('div', { class: 'cc-empty', id: 'install' }))
       else if (mode === 'viewer') buildViewer(main)
       else buildReady(main)
     }
     if (mode === 'ready') patchReady()
+    if (mode === 'install') patchInstall()
+  }
+
+  // Install from the panel: a button, then the steps as they run (the host sends them in its state).
+  function patchInstall() {
+    const box = $('install')
+    if (!box) return
+    const st = page.st || {}
+    const p = st.installing
+    const key = JSON.stringify([p, st.installError, !!ccPanel.view.remote])
+    if (box.dataset.key === key) return
+    box.dataset.key = key
+    const parts = [el('p', { text: 'Listen needs its recorder: a small app and about 1 GB of speech models, downloaded once into the plugin\'s own folder. Everything runs on this Mac.' })]
+    if (p) {
+      const names = { download: 'Downloading the recorder', unpack: 'Unpacking', check: 'Checking that it runs', models: 'Downloading speech models' }
+      let line = names[p.step] || p.step
+      if (p.step === 'download' && p.total) line += ' ' + Math.floor((100 * (p.done || 0)) / p.total) + '%'
+      if (p.detail) line += ': ' + p.detail
+      parts.push(el('p', {}, el('span', { class: 'cc-spinner', style: 'width:10px;height:10px;margin-right:6px' }), line))
+    } else {
+      if (st.installError) parts.push(el('div', { class: 'cc-error-line', text: st.installError }))
+      if (ccPanel.view.remote) parts.push(el('p', { text: 'Install from the desktop window.' }))
+      else parts.push(button(st.installError ? 'Try again' : 'Install', () => post({ type: 'install' }), 'cc-primary'))
+    }
+    box.replaceChildren(...parts)
   }
 
   const empty = (text) => el('div', { class: 'cc-empty' }, el('p', { text }))

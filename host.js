@@ -31,8 +31,7 @@ const PANEL = 'listen'
 const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
-const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
-const PANEL_ACTIONS = new Set(['hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'transcribe', 'diagnostics'])
+const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'transcribe', 'diagnostics'])
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -145,6 +144,10 @@ function createListen(ctx, deps = {}) {
       serverMode,
       unsupported,
       installed: isInstalled(),
+      // The panel installs too (Oleg 2026-12-04: the panel pointed at a gear that does not exist, so it had no way to
+      // install): this window's progress, or another window's from appStorage via the settings page's view.
+      installing: installing ? { step: installing.step, done: installing.done, total: installing.total, detail: installing.detail } : null,
+      installError: installing ? null : installError,
       folder: f.error ? { error: f.error } : { dir: f.dir, git: f.git },
       rec: recView(cur),
       starting,
@@ -234,7 +237,7 @@ function createListen(ctx, deps = {}) {
   function startBlocker() {
     if (serverMode) return 'Listen records on the desktop app only: in server mode the microphone would be the server\'s.'
     if (unsupported) return unsupported
-    if (!isInstalled()) return 'Install the recorder first: Settings › Plugins › Listen › Install.'
+    if (!isInstalled()) return 'Install the recorder first: the Install button in this panel (or Settings › Plugins › Listen › Install).'
     if (starting) return 'A recording is starting already.'
     const cur = currentRec()
     if (cur && cur.live) return `A recording is running already, into ${cur.out}.`
@@ -354,6 +357,12 @@ function createListen(ctx, deps = {}) {
       case 'meetings':
         postTo(view, meetingsMessage())
         return
+      case 'install': {
+        // Downloads and runs a program: the person's click in the desktop window only, like Record.
+        if (serverMode || view !== 'desktop') return notice(view, 'Install works in the desktop window only.', true)
+        const res = await startInstall()
+        return notice(view, res.ok ? 'Installed. Press Record to start.' : res.message, !res.ok)
+      }
       case 'diagnostics':
         // The same text as `ccc listen status`, for the person to copy (design.md "Diagnostics").
         postTo(view, { type: 'diagnostics', text: await status() })
@@ -378,7 +387,12 @@ function createListen(ctx, deps = {}) {
         const t = meetingOf(m)
         if (t.error) return notice(view, t.error, true)
         const transcript = path.join(t.dir, 'transcript.md')
-        if (!fs.existsSync(transcript)) return notice(view, 'No transcript yet: Transcribe it first.', true)
+        // A regular file, not a link: Claude is pointed at this path, so a link swapped in would aim it elsewhere.
+        let isFile = false
+        try {
+          isFile = fs.lstatSync(transcript).isFile()
+        } catch {}
+        if (!isFile) return notice(view, 'No transcript yet: Transcribe it first.', true)
         try {
           await ctx.sessions.open({ cwd: ctx.projectDir, prompt: askPrompt(transcript), focus: true })
         } catch (e) {
@@ -488,6 +502,7 @@ function createListen(ctx, deps = {}) {
             shownStep = shown
             lastPagePush = now()
             pushPage()
+            toViews(stateMessage(currentRec()))
           }
         },
       })
@@ -610,13 +625,10 @@ function createListen(ctx, deps = {}) {
           const res = stopRecording()
           return res.ok ? { stdout: res.message + '\n' } : { stderr: res.message + '\n', code: 1 }
         }
-        // start: never from a Claude tab (the app sets tabId from the caller's session token, not its arguments).
-        if (call && call.tabId) {
-          return { stderr: 'ccc listen start is refused from a Claude tab: recording is your own act. Press Record in the Listen panel, or run it in a shell tab.\n', code: 1 }
-        }
-        const res = await startRecording(deps.cliStartWaitMs ?? CLI_START_WAIT_MS)
-        if (!res.ok) return { stderr: res.message + '\n', code: 1 }
-        return { stdout: (res.pending ? res.message : `Recording into ${res.out}. Stop with ccc listen stop or the Listen panel.`) + '\nTell the people in the meeting that you are recording.\n' }
+        // start: refused from every caller. A tabId check only kept Claude tabs out: a write guest's shell tab
+        // (or a script) calls ccc with no tabId too, and the CLI cannot tell the person from them (review,
+        // 2026-12-04). Turning the microphone on is the Record button in the desktop window only.
+        return { stderr: 'ccc listen start is not available: recording is your own act. Press Record in the Listen panel of the desktop window.\n', code: 1 }
       })
     )
   }

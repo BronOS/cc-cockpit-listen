@@ -36,7 +36,7 @@ The recorder is ad-hoc signed and not notarized. A Mac managed by an organisatio
 
 - **Tell people you're recording.**
 - **Wear headphones.** Without them your microphone hears the call too. Listen drops those echoed words, but live lines then lag 4 to 12 seconds.
-- **Record and Stop** are in the panel. Recording starts only from the panel on the desktop app, or with `ccc listen start` in a shell tab. Claude cannot start a recording: `ccc listen start` is refused when it comes from a Claude tab. `ccc listen stop` works from anywhere.
+- **Record and Stop** are in the panel. Recording starts only from the Record button in the desktop window: nothing else can turn the microphone on (no `ccc` command, no Claude tab, no browser view or guest). `ccc listen stop` works from anywhere.
 - **One recording at a time** per Mac. Every window shows the running recording and the folder it saves to.
 - **After Stop**, the window that started the recording writes the final transcript. If that window was closed meanwhile, the meeting shows **Transcribe** in the list.
 - **Each past meeting** in the list has these actions:
