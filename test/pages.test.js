@@ -92,3 +92,50 @@ test('trash: the trash command when it moved the folder; else a rename into ~/.T
   assert.ok(!fs.existsSync(dir))
   fs.rmSync(root, { recursive: true, force: true })
 })
+
+test('panel: speaker rows, their source, the names a rename offers, a typed name checked', () => {
+  const sp = {
+    labels: [
+      { label: 'Speaker 1', name: 'Sam', source: 'voice', match: 0.861, split: { Tomas: 2 }, suggestions: [{ name: 'sam', quote: 'q', time: 3 }] },
+      { label: 'Speaker 4', name: null, source: null, split: {}, suggestions: [{ name: 'Lena', quote: 'Lena, anything from you?', time: 76 }] },
+      { label: 'Speaker 5', name: 'Ruth', source: 'confirmed', split: {}, suggestions: [{ name: 'Olga', quote: 'x', time: 1 }] },
+      { label: 'Speaker 6', name: null, source: 'cleared', split: {}, suggestions: [] },
+    ],
+    known: ['Tomas', 'Sam'],
+    recognise: true,
+    measured: true,
+  }
+  const rows = P.speakerRows(sp)
+  assert.deepEqual(rows.map((r) => r.title), ['Speaker 1 · Sam', 'Speaker 4', 'Speaker 5 · Ruth', 'Speaker 6'])
+  assert.deepEqual(rows.map((r) => r.meta), ['recognised by voice 0.86 · 2 lines by voice to Tomas', 'not recognised', 'named by you', 'name forgotten'])
+  assert.deepEqual(rows.map((r) => [r.confirm, r.forget]), [[true, true], [false, false], [false, true], [false, false]])
+  assert.deepEqual(rows[0].suggestions, [], 'a proposal of the name it has already is not shown')
+  assert.deepEqual(rows[1].suggestions, [{ name: 'Lena', quote: 'Lena, anything from you?', stamp: '[1:16]' }])
+  assert.deepEqual(rows[2].suggestions, [], 'a confirmed label shows no proposals')
+  assert.equal(P.speakerSource({ source: null, split: {} }, { recognise: false }), 'not named')
+  assert.deepEqual(P.nameChoices(sp, 'Speaker 4'), ['Tomas', 'Sam', 'Lena'])
+  assert.deepEqual(P.nameChoices(sp, 'Speaker 1'), ['Tomas', 'Sam'], 'one per person, known names first')
+  assert.equal(P.nameError(' Lena '), null)
+  for (const bad of ['', '  ', 'Me', 'Speaker 2', 'x'.repeat(61)]) assert.ok(P.nameError(bad), bad)
+  assert.match(P.speakersNote({ recognise: false }), /off for this project/)
+  assert.match(P.speakersNote({ recognise: true, measured: false }), /no voiceprints/)
+  assert.match(P.speakersNote({ recognise: true, measured: true, modelChanged: true }), /another voice model/)
+  assert.match(P.speakersNote({ recognise: true, measured: true }), /keeps that speaker's voice/)
+  assert.deepEqual(P.speakerRows(null), [])
+})
+
+test('settings: the Known voices group in each state', () => {
+  assert.equal(S.voicesView(null).mode, 'loading')
+  assert.deepEqual(S.voicesView({ error: 'No folder' }), { mode: 'error', text: 'No folder', forgetAll: false })
+  const off = S.voicesView({ on: false, exists: true, file: '/m/voices.json' })
+  assert.equal(off.mode, 'off')
+  assert.equal(off.forgetAll, true, 'Forget all works with the setting off')
+  assert.match(off.text, /still in voices\.json/)
+  assert.equal(S.voicesView({ on: false, exists: false }).forgetAll, false)
+  const empty = S.voicesView({ on: true, exists: false, people: [] })
+  assert.equal(empty.mode, 'empty')
+  assert.match(empty.text, /Confirm a speaker's name/)
+  const ppl = S.voicesView({ on: true, exists: true, people: [{ name: 'Sam', samples: 1 }, { name: 'Lena', samples: 10 }] })
+  assert.deepEqual(ppl.people.map((p) => p.text), ['1 sample', '10 samples'])
+  assert.equal(ppl.forgetAll, true)
+})

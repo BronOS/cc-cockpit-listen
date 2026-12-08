@@ -1,6 +1,6 @@
 {
   "name": "cc-cockpit-listen",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "cc-cockpit plugin: records a meeting on this Mac, shows a live transcript, keeps the audio and a final transcript, and opens Claude on it",
   "license": "MIT",

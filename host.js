@@ -15,6 +15,10 @@
 //  - The final transcription runs in the window that started the recording, once it reads `stopped`; any window
 //    may run it from the list's Transcribe, and a lock per meeting keeps it from running twice (lib/recorder.js).
 //  - Nothing here throws into the app: every listener catches and turns a failure into a notice.
+//  - Speaker names (design-voices.md): Claude only proposes (`ccc listen names`, stored as proposals); a name is
+//    applied, and a voiceprint kept in voices.json, only from the owner's click in the panel. voices.json is read or
+//    written only while the project's Recognise voices is on. A meeting is never renamed while it is recorded or
+//    transcribed (the recorder writes its files then).
 
 const fs = require('node:fs')
 const path = require('node:path')
@@ -22,6 +26,8 @@ const pins = require('./lib/pins')
 const I = require('./lib/install')
 const R = require('./lib/recorder')
 const M = require('./lib/meetings')
+const N = require('./lib/naming')
+const V = require('./lib/voices')
 const CLI = require('./lib/cli')
 const { LiveTail, LevelWatch } = require('./lib/live')
 const { askPrompt } = require('./lib/prompt')
@@ -32,8 +38,8 @@ const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
 const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
-const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics'])
-const PAGE_ACTIONS = new Set(['ready', 'install', 'remove'])
+const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics', 'confirm', 'forget'])
+const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
 const KEY_LAST_OUT = 'lastOut' // appStorage: the last meeting started, for `ccc listen status`'s log lines
@@ -63,6 +69,7 @@ function createListen(ctx, deps = {}) {
   const keep = (d) => typeof d === 'function' && disposers.push(d)
 
   const views = new Set() // the owner's views with the panel open (they said hello)
+  const viewing = new Map() // owner view -> the meeting name its transcript viewer shows (sent fresh after a rename)
   const mine = new Set() // meetings this window started, waiting for `stopped` to be transcribed here
   const running = new Map() // meeting dir -> { name, step }: transcriptions this window runs
   const queue = [] // meeting dirs waiting for this window's one transcription at a time
@@ -94,7 +101,7 @@ function createListen(ctx, deps = {}) {
   const notice = (view, text, error = false) => postTo(view, { type: 'notice', text: oneLine(text, 400), error })
 
   if (typeof ctx.views === 'object' && ctx.views && typeof ctx.views.onChange === 'function') {
-    keep(ctx.views.onChange(({ view, access }) => access === undefined && views.delete(view)))
+    keep(ctx.views.onChange(({ view, access }) => access === undefined && (views.delete(view), viewing.delete(view))))
   }
 
   // ---------- facts ----------
@@ -121,6 +128,24 @@ function createListen(ctx, deps = {}) {
     const r = R.resolveFolder(s === undefined ? '~/Meetings' : s, ctx.projectDir, deps.home)
     if (r.error) return r
     return { dir: r.dir, git: R.gitRootOf(r.dir) }
+  }
+
+  /** voices.json's path while the project's Recognise voices is on, else null: then nothing reads or writes it. */
+  function voicesFile() {
+    const on = ctx.settings && ctx.settings.project ? ctx.settings.project.recogniseVoices === true : false
+    if (!on) return null
+    const f = folder()
+    return f.dir ? N.voicesPath(f.dir) : null
+  }
+
+  /** Why a meeting's files may not be changed now (it is recorded or transcribed: the recorder writes them), or null. */
+  function meetingBusy(dir) {
+    const cur = currentRec()
+    if (cur && cur.live && path.resolve(cur.out) === path.resolve(dir)) return 'It is being recorded: stop it first.'
+    const st = R.readState(dir)
+    if (st && R.fresh(st, now()) && R.RUNNING.has(st.state)) return 'It is being recorded: stop it first.'
+    if (running.has(dir) || R.transcribing(home, dir, now())) return 'It is being transcribed: wait for it to end.'
+    return null
   }
 
   function recView(cur) {
@@ -299,6 +324,7 @@ function createListen(ctx, deps = {}) {
     }
     running.set(dir, { name, step: 'starting' })
     toViews(stateMessage(currentRec()))
+    const startedAt = now()
     try {
       const res = await R.transcribe({
         signal: stopping.signal,
@@ -314,6 +340,14 @@ function createListen(ctx, deps = {}) {
       if (res.ok) {
         lastError = null
         log.info('transcribed: ' + dir)
+        // Names: the new pass's labels, matched against the known voices. A failure here leaves the recorder's own
+        // transcript, which is good: it is logged, never a failed transcription.
+        try {
+          const r = N.afterPass(dir, { voicesFile: voicesFile(), startedAt })
+          if (!r.ok) log.info('names: ' + r.message)
+        } catch (e) {
+          log.warn('names after the pass: ' + why(e))
+        }
         if (typeof ctx.notify === 'function') ctx.notify(`The transcript of ${M.dateText(name)} is ready.`, { title: 'Listen' }).catch(() => {})
       } else if (!res.busy) {
         lastError = `${M.dateText(name)}: ${res.message}`
@@ -332,6 +366,28 @@ function createListen(ctx, deps = {}) {
 
   // ---------- the panel ----------
 
+  /** The viewer's message for a meeting: its text, and for a final transcript what is known about its speakers. */
+  function textMessage(name, dir) {
+    const text = M.readText(dir)
+    if (!text) return null
+    let speakers = null
+    if (text.kind === 'transcript') {
+      try {
+        speakers = N.view(dir, { voicesFile: voicesFile() })
+      } catch (e) {
+        log.warn('speakers: ' + why(e))
+      }
+    }
+    return { type: 'text', name, date: M.dateText(name), ...text, speakers }
+  }
+
+  /** Sends a meeting's text again to every owner view showing it (after a rename or new proposals). */
+  function refreshViewers(name, dir) {
+    const msg = textMessage(name, dir)
+    if (!msg) return
+    for (const [v, n] of viewing) if (n === name && views.has(v)) postTo(v, msg)
+  }
+
   function meetingOf(m) {
     const f = folder()
     if (f.error) return { error: f.error }
@@ -342,6 +398,8 @@ function createListen(ctx, deps = {}) {
   async function onPanel(m, from) {
     if (!m || typeof m !== 'object' || Array.isArray(m) || !PANEL_ACTIONS.has(m.type)) return
     if (m.name !== undefined && (typeof m.name !== 'string' || m.name.length > 32)) return
+    if (m.label !== undefined && (typeof m.label !== 'string' || !V.LABEL_RE.test(m.label))) return
+    if (m.person !== undefined && (typeof m.person !== 'string' || m.person.length > 200)) return
     const view = from && typeof from.view === 'string' ? from.view : null
     if (!view) return
     if (!from || from.access !== 'owner') {
@@ -382,9 +440,38 @@ function createListen(ctx, deps = {}) {
       case 'view': {
         const t = meetingOf(m)
         if (t.error) return notice(view, t.error, true)
-        const text = M.readText(t.dir)
-        if (!text) return notice(view, 'This meeting has no transcript or live draft yet.', true)
-        return postTo(view, { type: 'text', name: m.name, date: M.dateText(m.name), ...text })
+        const msg = textMessage(m.name, t.dir)
+        if (!msg) return notice(view, 'This meeting has no transcript or live draft yet.', true)
+        viewing.set(view, m.name)
+        return postTo(view, msg)
+      }
+      case 'confirm':
+      case 'forget': {
+        // Naming a speaker (Confirm a proposal, Rename) or Forget this name: the owner's click only (a guest never gets
+        // here, and `ccc` has no way to do it), never while the recorder may write the meeting's files.
+        const t = meetingOf(m)
+        if (t.error) return notice(view, t.error, true)
+        if (typeof m.label !== 'string') return notice(view, 'Which speaker?', true)
+        const busy = meetingBusy(t.dir)
+        if (busy) return notice(view, busy, true)
+        const vf = voicesFile()
+        let res
+        if (m.type === 'forget') res = N.forget(t.dir, { label: m.label, voicesFile: vf, meeting: m.name })
+        else {
+          if (typeof m.person !== 'string') return notice(view, 'Which name?', true)
+          res = N.confirm(t.dir, { label: m.label, name: m.person, voicesFile: vf, meeting: m.name, now: now() })
+        }
+        if (!res.ok) return notice(view, res.message, true)
+        viewing.set(view, m.name)
+        refreshViewers(m.name, t.dir)
+        if (m.type === 'forget') {
+          pushVoices()
+          return notice(view, `${m.label} is a label again.`, false)
+        }
+        const named = V.checkName(m.person).name
+        if (res.modelChanged) return notice(view, `${m.label} is ${named} in this meeting. Its voice was not kept: the known voices were measured with another voice model. Forget all voices in Listen's settings, then confirm the names again.`, true)
+        pushVoices()
+        return notice(view, `${m.label} is ${named}${res.sample ? '; their voice is kept to recognise them in later meetings.' : '.'}`, false)
       }
       case 'ask': {
         const t = meetingOf(m)
@@ -455,6 +542,7 @@ function createListen(ctx, deps = {}) {
       ctx.onSettingsChange(() => {
         toViews(stateMessage(currentRec()))
         toViews(meetingsMessage())
+        pushVoices()
       })
     )
   }
@@ -553,6 +641,21 @@ function createListen(ctx, deps = {}) {
     return { ok: true }
   }
 
+  /** Forget a person, or all voices: voices.json is the person's to empty at any time, even with the setting off. */
+  function forgetVoices(m) {
+    const f = folder()
+    if (f.error) return { ok: false, message: f.error }
+    const p = N.voicesPath(f.dir)
+    if (m.type === 'forgetVoices') {
+      N.forgetAll(p)
+      log.info('forgot all voices: ' + p)
+      return { ok: true }
+    }
+    if (!voicesFile()) return { ok: false, message: 'Recognise voices is off for this project.' }
+    if (typeof m.person !== 'string' || m.person.length > 200) return { ok: false, message: 'Which person?' }
+    return N.forgetPerson(p, m.person)
+  }
+
   function anyTranscribing() {
     let names = []
     try {
@@ -564,6 +667,25 @@ function createListen(ctx, deps = {}) {
   let page = null
   let pageTimer = null
   let pagePosted = ''
+
+  /**
+   * The settings page's Known voices: this window's project (the page's backend is this window's host). Names and
+   * sample counts only, never a voiceprint. Off: voices.json is not read; the page only learns whether it exists,
+   * so Forget all voices still works after turning the setting off.
+   */
+  function voicesMessage() {
+    const f = folder()
+    if (f.error) return { type: 'voices', on: false, error: f.error }
+    const on = !!voicesFile()
+    const p = N.voicesPath(f.dir)
+    return { type: 'voices', on, file: p, exists: N.isFile(p), people: on ? N.people(p) : [] }
+  }
+  function pushVoices() {
+    if (!page) return
+    try {
+      page.post(voicesMessage())
+    } catch {}
+  }
   async function pushPage(force) {
     if (!page) return
     const p = page
@@ -594,7 +716,15 @@ function createListen(ctx, deps = {}) {
         pg.onMessage(async (m) => {
           if (!m || typeof m !== 'object' || !PAGE_ACTIONS.has(m.type)) return
           try {
-            if (m.type === 'ready') return await pushPage(true)
+            if (m.type === 'ready') {
+              pushVoices()
+              return await pushPage(true)
+            }
+            if (m.type === 'forgetPerson' || m.type === 'forgetVoices') {
+              const res = forgetVoices(m)
+              if (!res.ok && page === pg) pg.post({ type: 'refused', reason: oneLine(res.message, 400) })
+              return pushVoices()
+            }
             const res = m.type === 'install' ? await startInstall() : await remove()
             if (!res.ok && page === pg) pg.post({ type: 'refused', reason: oneLine(res.message, 400) })
             await pushPage(true)
@@ -633,6 +763,28 @@ function createListen(ctx, deps = {}) {
     })
   }
 
+  /**
+   * `ccc listen names <meeting> -`: Claude's proposals for a meeting's speakers, stored as names.json › suggested
+   * (replacing the last ones). Never a confirmation, never voices.json, never the transcript: a prompt injected in
+   * the meeting could make Claude propose anything, so only the person's click applies a name.
+   */
+  function names(meeting, stdin) {
+    const t = meetingOf({ name: meeting })
+    if (t.error) return { stderr: `ccc listen names: ${t.error} (give the meeting folder's name, like 2026-12-04_093015)\n`, code: 1 }
+    const busy = meetingBusy(t.dir)
+    if (busy) return { stderr: `ccc listen names: ${busy}\n`, code: 1 }
+    let input
+    try {
+      input = JSON.parse(stdin)
+    } catch {
+      return { stderr: 'ccc listen names: stdin must be JSON: [{"label": "Speaker 4", "name": "Lena", "quote": "...", "time": 76}]\n', code: 2 }
+    }
+    const res = N.suggest(t.dir, input)
+    if (!res.ok) return { stderr: `ccc listen names: ${oneLine(res.message, 400)}\n`, code: 1 }
+    refreshViewers(meeting, t.dir)
+    return { stdout: `Stored ${res.count} proposal${res.count === 1 ? '' : 's'} for ${M.dateText(meeting)}. The person confirms them in the Listen panel (the meeting's transcript); nothing is renamed until then.\n` }
+  }
+
   if (ctx.cli && typeof ctx.cli.register === 'function') {
     keep(
       ctx.cli.register('listen', async (argv, call) => {
@@ -640,6 +792,7 @@ function createListen(ctx, deps = {}) {
         if (p.error) return { stderr: p.error + '\n', code: 2 }
         if (p.cmd === 'help') return { stdout: CLI.HELP }
         if (p.cmd === 'status') return { stdout: await status() }
+        if (p.cmd === 'names') return names(p.meeting, call && typeof call.stdin === 'string' ? call.stdin : '')
         if (p.cmd === 'stop') {
           const res = stopRecording()
           return res.ok ? { stdout: res.message + '\n' } : { stderr: res.message + '\n', code: 1 }

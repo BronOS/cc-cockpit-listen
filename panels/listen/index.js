@@ -3,15 +3,16 @@
 // The host checks every action (who, which view, which meeting); the page only asks.
 //
 // Host messages: state { serverMode, unsupported, installed, folder, rec, starting, transcribing, lastError },
-// lines { reset, lines }, meetings { list }, text { name, date, kind, text, truncated }, notice { text, error },
-// diagnostics { text }, guest.
+// lines { reset, lines }, meetings { list }, text { name, date, kind, text, truncated, speakers }, notice { text,
+// error }, diagnostics { text }, guest.
 // Page messages: hello, record, stop, meetings, view { name }, ask { name }, reveal { name }, transcribe { name },
-// diagnostics (answered with diagnostics { text }).
+// diagnostics (answered with diagnostics { text }), confirm { name, label, person } (Confirm a proposal or a voice
+// match, Rename), forget { name, label } (Forget this name).
 ;(function () {
   'use strict'
   const L = globalThis.ListenLogic
   const $ = (id) => document.getElementById(id)
-  const page = { st: null, guest: false, lines: [], meetings: [], viewing: null, stick: true, mode: null, topKey: null, listJson: null }
+  const page = { st: null, guest: false, lines: [], meetings: [], viewing: null, stick: true, mode: null, topKey: null, listJson: null, renaming: null }
   const MAX_LINES = 1000
 
   function el(tag, attrs, ...children) {
@@ -258,12 +259,74 @@
 
   function buildViewer(main) {
     const v = page.viewing
-    const head = el('div', { class: 'section' }, button('Back', () => ((page.viewing = null), render()), 'cc-ghost', 'Back to the meetings'), el('span', { class: 'grow', text: (v.kind === 'draft' ? 'Live draft · ' : 'Transcript · ') + v.date }))
+    const head = el('div', { class: 'section' }, button('Back', () => ((page.viewing = null), (page.renaming = null), render()), 'cc-ghost', 'Back to the meetings'), el('span', { class: 'grow', text: (v.kind === 'draft' ? 'Live draft · ' : 'Transcript · ') + v.date }))
     if (v.kind === 'transcript') head.appendChild(button('Ask Claude', () => post({ type: 'ask', name: v.name }), '', 'Open a Claude tab that summarises this meeting into notes.md'))
     main.appendChild(head)
     if (v.loading) return main.appendChild(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner' })))
     if (v.truncated) main.appendChild(el('div', { class: 'small', style: 'padding: 0 var(--cc-space-3)', text: 'Only the beginning is shown here; the whole file is in the meeting\'s folder.' }))
+    if (v.kind === 'transcript' && v.speakers && v.speakers.labels && v.speakers.labels.length) main.appendChild(speakersBox(v))
     main.appendChild(el('pre', { id: 'viewer', text: v.text || '(empty)' }))
+  }
+
+  // ---- the speakers of the transcript: names, proposals, Confirm / Rename / Forget this name ----
+
+  function speakersBox(v) {
+    const sp = v.speakers
+    const list = el('ul', { class: 'cc-list' })
+    for (const r of L.speakerRows(sp)) {
+      const acts = []
+      if (page.renaming === r.label) acts.push(renameField(v, r))
+      else {
+        if (r.confirm) acts.push(button('Confirm', () => send({ type: 'confirm', name: v.name, label: r.label, person: r.name }), 'cc-ghost', 'Confirm this name: the voice is kept to recognise them later (with Recognise voices on)'))
+        acts.push(button(r.forget ? 'Rename…' : 'Name…', () => ((page.renaming = r.label), rebuild()), 'cc-ghost', 'Give this speaker a name'))
+        if (r.forget) acts.push(button('Forget name', () => send({ type: 'forget', name: v.name, label: r.label }), 'cc-ghost', 'Back to ' + r.label + ': no name, and no voice kept from this meeting'))
+      }
+      list.appendChild(el('li', { class: 'cc-row' }, el('div', { class: 'cc-row-main' }, el('span', { class: 'cc-row-title', text: r.title }), el('span', { class: 'cc-row-meta', text: r.meta }))))
+      for (const s of r.suggestions) {
+        list.appendChild(
+          el(
+            'li',
+            { class: 'acts' },
+            el('span', { class: 'small', style: 'flex: 1 1 100%' }, s.name + '? ', el('span', { text: '"' + s.quote + '" ' + s.stamp })),
+            button('Confirm ' + s.name, () => send({ type: 'confirm', name: v.name, label: r.label, person: s.name }), 'cc-ghost', 'Name ' + r.label + ' ' + s.name)
+          )
+        )
+      }
+      list.appendChild(el('li', { class: 'acts' }, acts))
+    }
+    return el('details', { class: 'cc-group', id: 'speakers', open: true }, el('summary', { class: 'cc-group-title', text: 'Speakers' }), el('div', { class: 'small', style: 'padding: 0 var(--cc-space-3) var(--cc-space-1)', text: L.speakersNote(sp) }), list)
+  }
+
+  function renameField(v, r) {
+    const choices = L.nameChoices(v.speakers, r.label)
+    const input = el('input', { type: 'text', list: 'speaker-names', maxlength: '60', placeholder: 'Name', 'aria-label': 'Name for ' + r.label, style: 'flex: 1; min-width: 8em' })
+    const err = el('span', { class: 'cc-error', role: 'alert' })
+    const save = () => {
+      const e = L.nameError(input.value)
+      if (e) return (err.textContent = e)
+      send({ type: 'confirm', name: v.name, label: r.label, person: input.value.trim() })
+    }
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') save()
+      else if (e.key === 'Escape') (page.renaming = null), rebuild()
+    })
+    setTimeout(() => input.focus(), 0)
+    return [input, el('datalist', { id: 'speaker-names' }, choices.map((n) => el('option', { value: n }))), button('Save', save, 'cc-primary'), button('Cancel', () => ((page.renaming = null), rebuild()), 'cc-ghost'), err]
+  }
+
+  function send(m) {
+    page.renaming = null
+    post(m)
+  }
+
+  /** The viewer drawn again (same meeting), keeping where the transcript was scrolled. */
+  function rebuild() {
+    const pre = $('viewer')
+    const top = pre ? pre.scrollTop : 0
+    page.mode = null
+    render()
+    const again = $('viewer')
+    if (again) again.scrollTop = top
   }
 
   ccPanel.onMessage((m) => {
@@ -289,7 +352,10 @@
     }
     if (m.type === 'text') {
       if (!page.viewing || page.viewing.name !== m.name) return
-      page.viewing = { name: m.name, date: String(m.date || m.name), kind: m.kind === 'draft' ? 'draft' : 'transcript', text: String(m.text || ''), truncated: !!m.truncated }
+      const same = !page.viewing.loading
+      page.viewing = { name: m.name, date: String(m.date || m.name), kind: m.kind === 'draft' ? 'draft' : 'transcript', text: String(m.text || ''), truncated: !!m.truncated, speakers: m.speakers && typeof m.speakers === 'object' ? m.speakers : null }
+      if (same) return rebuild() // a rename or new proposals: the same meeting again
+      page.renaming = null
       page.mode = null
       return render()
     }

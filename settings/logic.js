@@ -45,6 +45,21 @@ function view(st) {
   }
 }
 
-const api = { view, amountText, STEPS, STEP_LABELS }
+/**
+ * The Known voices group, from the host's `voices` message ({ on, file, exists, people: [{ name, samples }], error }):
+ * mode 'loading' | 'error' | 'off' | 'empty' | 'people', with its text. Forget all shows whenever voices.json exists,
+ * even with the setting off: deleting the person's data never needs the setting.
+ */
+function voicesView(v) {
+  if (!v) return { mode: 'loading' }
+  if (v.error) return { mode: 'error', text: String(v.error), forgetAll: false }
+  const where = 'voices.json in this project\'s meetings folder' + (v.file ? ' (' + String(v.file) + ')' : '')
+  if (!v.on) return { mode: 'off', text: 'Recognise voices is off for this project (the setting above): no voices are stored or compared.' + (v.exists ? ' Voices stored earlier are still in ' + where + '.' : ''), forgetAll: !!v.exists }
+  const people = Array.isArray(v.people) ? v.people.map((p) => ({ name: String(p.name), samples: Number(p.samples) || 0, text: (Number(p.samples) || 0) + ((Number(p.samples) || 0) === 1 ? ' sample' : ' samples') })) : []
+  if (!people.length) return { mode: 'empty', text: 'No known voices yet. Confirm a speaker\'s name in a transcript (the Listen panel) and their voiceprint is kept in ' + where + '.', forgetAll: !!v.exists }
+  return { mode: 'people', text: 'Voiceprints (no audio) kept in ' + where + ', the newest 10 per person. They never leave this Mac.', people, forgetAll: true }
+}
+
+const api = { view, voicesView, amountText, STEPS, STEP_LABELS }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.ListenSettings = api

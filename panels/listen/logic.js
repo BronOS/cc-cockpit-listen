@@ -93,6 +93,76 @@ function atBottom(scrollTop, clientHeight, scrollHeight) {
   return scrollHeight - (scrollTop + clientHeight) <= 24
 }
 
-const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom }
+// ---- speakers of a transcript (design-voices.md §4): the host sends { labels, known, recognise, measured,
+// modelChanged } with the text; every action is checked again by the host (owner only, not while it records) ----
+
+const NAME_MAX = 60
+const pct = (x) => (typeof x === 'number' && isFinite(x) ? x.toFixed(2) : '')
+const lower = (s) => String(s).normalize('NFC').toLowerCase()
+
+/** How a label got its name, for the row's second line: "voice 0.86", "named by you", "not recognised", ... */
+function speakerSource(row, sp) {
+  const splits = Object.keys(row.split || {}).map((n) => row.split[n] + (row.split[n] === 1 ? ' line' : ' lines') + ' by voice to ' + n)
+  let base
+  if (row.source === 'voice') base = 'recognised by voice ' + pct(row.match)
+  else if (row.source === 'confirmed') base = 'named by you'
+  else if (row.source === 'cleared') base = 'name forgotten'
+  else base = sp && sp.recognise && sp.measured && !sp.modelChanged ? 'not recognised' : 'not named'
+  // Lines whose own voice did not confirm the name stay "Speaker N" in the text: say so before the person confirms
+  // (a confirmed name covers every line of the label).
+  if (row.left) splits.push(row.left + (row.left === 1 ? ' line' : ' lines') + ' left as ' + row.label)
+  return [base].concat(splits).join(' · ')
+}
+
+/**
+ * The speaker rows: { label, title ("Speaker 4 · Lena"), meta, suggestions [{ name, quote, stamp }], confirm (a
+ * voice match the person may confirm, so its voice is kept), forget }. A label's proposals are shown until the
+ * person confirms a name for it.
+ */
+function speakerRows(sp) {
+  if (!sp || !Array.isArray(sp.labels)) return []
+  return sp.labels.map((r) => ({
+    label: r.label,
+    name: r.name || null,
+    title: r.name ? r.label + ' · ' + r.name : r.label,
+    meta: speakerSource(r, sp),
+    suggestions: r.source === 'confirmed' ? [] : (r.suggestions || []).filter((s) => !r.name || lower(s.name) !== lower(r.name)).map((s) => ({ name: s.name, quote: s.quote, stamp: stamp(s.time) })),
+    confirm: r.source === 'voice',
+    forget: !!r.name,
+  }))
+}
+
+/** The names a rename offers: names already in voices.json first, then this label's proposals; one per person. */
+function nameChoices(sp, label) {
+  const out = []
+  const seen = new Set()
+  const add = (n) => {
+    if (typeof n === 'string' && n && !seen.has(lower(n))) seen.add(lower(n)) && out.push(n)
+  }
+  ;((sp && sp.known) || []).forEach(add)
+  const row = sp && Array.isArray(sp.labels) ? sp.labels.find((r) => r.label === label) : null
+  ;((row && row.suggestions) || []).forEach((s) => add(s.name))
+  return out
+}
+
+/** A quick check of a typed name before it is sent (the host checks it again, fully): an error text or null. */
+function nameError(text) {
+  const t = String(text || '').trim()
+  if (!t) return 'Type a name.'
+  if (t.length > NAME_MAX) return 'At most ' + NAME_MAX + ' characters.'
+  if (/^me$/i.test(t) || /^speaker\s*\d+$/i.test(t) || /^others$/i.test(t)) return 'That is a label, not a name.'
+  return null
+}
+
+/** The line under the speakers that says what naming does here. */
+function speakersNote(sp) {
+  if (!sp) return ''
+  if (sp.modelChanged) return 'The known voices were measured with another voice model, so no one is recognised. Forget all voices in Listen\'s settings, then confirm names again.'
+  if (!sp.recognise) return 'Recognise voices is off for this project: a name applies to this meeting only.'
+  if (!sp.measured) return 'This transcript has no voiceprints (made by an older recorder: Transcribe again to measure them), so a name applies to this meeting only.'
+  return 'Confirming a name keeps that speaker\'s voice in this project to recognise them in later meetings.'
+}
+
+const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, speakerSource, speakerRows, nameChoices, nameError, speakersNote }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.ListenLogic = api

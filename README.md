@@ -52,6 +52,26 @@ The recorder is ad-hoc signed and not notarized. A Mac managed by an organisatio
 
   Paste it into an issue when something goes wrong.
 
+## Naming speakers
+
+The final transcript calls the others `Speaker 1`, `Speaker 2` and so on. To put names on them:
+
+- **Ask Claude proposes names.** Its first step looks for clues in the transcript ("Lena, anything from you?" and then Speaker 4 answers) and hands each proposal, with its quote and time, to the plugin with `ccc listen names <meeting> -` (JSON on stdin). That only stores proposals: nothing is renamed yet.
+- **You confirm them.** View transcript shows each speaker with its name and where it came from: recognised by voice, named by you, or not named. Under a speaker, **Confirm** takes a proposal; **Rename…** takes a name you type (names you confirmed before are offered first); **Forget name** turns it back into `Speaker N`. The transcript (`transcript.md` and `transcript.json`) is rewritten with the names at once; `transcript.json` keeps the recorder's label of each line in `label`. Only you can do this, in the panel: not a guest, and not `ccc`.
+- **Transcribe again** starts the meeting's names over, because a new pass can number the speakers differently.
+
+### Recognise voices
+
+**Recognise voices** is a project setting (Settings › This Project › Listen), off by default. When it is on:
+
+- Confirming a speaker's name keeps a voiceprint of that speaker. A voiceprint is 256 numbers measured from their voice; no audio is kept. Voiceprints are stored in `voices.json` in the project's meetings folder, at most the 10 newest per person.
+- Each new transcript compares its speakers with those voiceprints. A speaker is named only when one person matches clearly (similarity 0.55 or more, and 0.15 ahead of anyone else); otherwise they stay `Speaker N`. The header of `transcript.md` says who was recognised and how.
+- A voice that was only recognised is not added: only your confirmations add voiceprints.
+
+When it is off, nothing is stored or compared, and a name you confirm applies to that meeting only. Voiceprints never leave your Mac; Ask Claude sends Claude the transcript, never voiceprints.
+
+To forget voices, open Listen's settings page (Settings › Plugins › Listen) in that project's window. It lists the people with their number of voiceprints. Use **Forget** for one person or **Forget all voices** for everyone; Forget all voices deletes `voices.json` and works even with the setting off. Names already written into transcripts stay.
+
 ## Where files go
 
 Meetings are saved to the project setting **Meetings folder** (Settings › This Project › Listen). The default is `~/Meetings`. You can give:
@@ -69,9 +89,13 @@ Each meeting gets its own folder, named for when it started, such as `2026-12-04
 | `me.wav` | your microphone (16 kHz mono) |
 | `them.wav` | everything the Mac played (16 kHz mono) |
 | `live.md`, `live.jsonl` | the live draft |
-| `transcript.md`, `transcript.json` | the final transcript |
+| `transcript.md`, `transcript.json` | the final transcript (with names, once speakers are named) |
+| `speakers.json` | the others' voiceprints, one per line of 1.5 s or more |
+| `names.json` | proposed and confirmed speaker names |
 | `notes.md` | Claude's notes, after Ask Claude |
 | `record.log`, `session.json` | the recorder's log |
+
+`voices.json` (Recognise voices) sits in the meetings folder itself, beside the meeting folders.
 
 The recorder and its models live in the plugin's data folder, under `plugin-data/_app/bronos.listen/`.
 

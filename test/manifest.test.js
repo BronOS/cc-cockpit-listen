@@ -35,6 +35,11 @@ test('the panel, the cli entry and the settings', () => {
   assert.equal(f.type, 'string')
   assert.equal(f.default, '~/Meetings')
   assert.match(f.description, /git/)
+  const rv = m.contributes.settings.project.properties.recogniseVoices
+  assert.deepEqual([rv.type, rv.default], ['boolean', false], 'Recognise voices is off until the person turns it on')
+  assert.match(rv.description, /voices\.json/)
+  assert.match(rv.description, /meetings folder/)
+  assert.deepEqual([c.stdin, c.stdinDash], [true, true], 'stdin only for `names ... -`: status and stop never wait on it')
   assert.doesNotMatch(JSON.stringify(m.contributes.settings), /"pattern/, 'no regexes in a schema')
 })
 

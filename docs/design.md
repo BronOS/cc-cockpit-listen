@@ -28,6 +28,8 @@ Origin: a spike in `~/Projects/meeting-listener` (2026-12-03), tested with synth
   his clear speech). The cancelled audio is never transcribed (tried: leftover echo became 184 lines of garbage). On
   that meeting: 27 "Me" lines, every turn of his kept, no echoed fragment left but three one-word lines; a few of his
   words lost where someone talked over him. Thresholds come from that one meeting.
+- D6. (0.3, Oleg 2026-12-08) Known voices: speakers named from voiceprints matched across meetings, names proposed by
+  Claude and confirmed by the person; designed in `design-voices.md`.
 
 ## Parts
 
@@ -69,10 +71,11 @@ Binary: `<app>/Contents/MacOS/listen-recorder`. `<home>` is the plugin's `ctx.ap
   - Writes `me.wav` (microphone) and `them.wav` (all system audio, a Core Audio process tap), 16 kHz mono 16-bit, on one
     clock; `live.jsonl` (one JSON line per live line: `{ start, end, speaker, text }`, `speaker` is `Me` or `Others`, D5), `live.md` (the same for people), `record.log`, `session.json`.
 - `transcribe --home <home> <meetingDir>`: the final pass (VAD regions decoded one by one with Parakeet Ultra, speakers
-  by Nemotron 3 Diarization offline, the call heard through the speakers taken out of `Me` by `EchoGate`, D5) into `transcript.md` and `transcript.json`. Prints
+  by Nemotron 3 Diarization offline, the call heard through the speakers taken out of `Me` by `EchoGate`, D5) into `transcript.md` and `transcript.json`, then `speakers.json` (a voiceprint per line of the others of 1.5 s or
+  more, for naming speakers: `design-voices.md`). Prints
   `progress: <step>` lines and a last summary line; exit 0 on success.
 - `prepare --home <home>`: downloads and compiles every model into `<home>/models` (Parakeet Ultra, Silero VAD,
-  Nemotron 3 `offline`), printing `progress: <model>` lines. Idempotent; safe to re-run after an interruption.
+  Nemotron 3 `offline`, WeSpeaker v2 with its pyannote segmentation model in `models/speaker-diarization`), printing `progress: <model>` lines. Idempotent; safe to re-run after an interruption.
 - `version`: prints the recorder version.
 
 ## The host

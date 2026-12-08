@@ -2,7 +2,7 @@ import FluidAudio
 import Foundation
 
 /// The recorder's version: the plugin pins it (lib/pins.js) and checks it after Install.
-let recorderVersion = "0.2.0"
+let recorderVersion = "0.3.0"
 
 /// Where every model lives: `<home>/models`, `<home>` being the plugin's own data folder. Never
 /// FluidAudio's default (~/Library/Application Support/FluidAudio): Remove in the plugin must be
@@ -16,6 +16,9 @@ struct Home {
     var vad: URL { models.appendingPathComponent("vad") }
     /// Nemotron3Models takes the cache base and adds the repo folder.
     var nemotron: URL { models }
+    /// DiarizerModels.download drops the last component and adds its own "speaker-diarization" folder, so naming
+    /// that folder here lands the models in <home>/models/speaker-diarization.
+    var diarizer: URL { models.appendingPathComponent("speaker-diarization") }
     var lock: URL { url.appendingPathComponent("recording.lock") }
     var current: URL { url.appendingPathComponent("recording.json") }
 }
@@ -111,6 +114,11 @@ enum Prepare {
         }
         try await step("speaker model for the final transcript (Nemotron 3 offline)") {
             _ = try await Nemotron3Models.loadFromHuggingFace(config: .offline, cacheDirectory: home.nemotron)
+        }
+        // The voiceprint model (WeSpeaker v2, with pyannote's segmentation model it is built around; 13 MB):
+        // speakers.json for naming speakers (docs/design-voices.md).
+        try await step("voice model for naming speakers (WeSpeaker)") {
+            _ = try await DiarizerModels.download(to: home.diarizer)
         }
         print("ready")
     }

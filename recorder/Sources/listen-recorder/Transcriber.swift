@@ -111,6 +111,16 @@ enum Transcriber {
         let all = (meUtterances + themUtterances).sorted { $0.start < $1.start }
         let others = Set(themWords.map(\.speaker)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         try write(all, dir: dir, speakers: ["Me"] + others)
+        // Voiceprints for naming speakers. The transcript is already safe on disk: a failure here only
+        // means no speakers.json (the plugin then names speakers only by hand).
+        progress("measuring voices")
+        // An older speakers.json would describe another run's lines (indexes into an older transcript.json).
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("speakers.json"))
+        do {
+            try await writeVoiceprints(all, them: themSamples, dir: dir, home: home)
+        } catch {
+            print("warning: no voiceprints (\(error))")
+        }
 
         print(
             String(
@@ -210,6 +220,32 @@ enum Transcriber {
 
     private static func normalize(_ word: String) -> String {
         word.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    /// `speakers.json`: a voiceprint (WeSpeaker v2, 256 numbers, L2-normalised) for each of the others' lines of
+    /// 1.5 s or more, from its middle 10 s at most (the model's window). `index` is the line's position in
+    /// transcript.json, which is written from the same array. The plugin matches them against the project's known
+    /// voices and relabels the transcript (docs/design-voices.md); the recorder only measures. On the 2026-12-04
+    /// meeting: 122 lines in about 10 s; shorter lines gave too little voice to tell people apart.
+    private static func writeVoiceprints(_ lines: [Utterance], them: [Float], dir: URL, home: Home) async throws {
+        let rate = 16_000.0
+        let models = try await DiarizerModels.download(to: home.diarizer)
+        let diarizer = DiarizerManager()
+        diarizer.initialize(models: models)
+        var rows: [[String: Any]] = []
+        for (index, line) in lines.enumerated() where line.speaker != "Me" && line.end - line.start >= 1.5 {
+            let mid = (line.start + line.end) / 2, half = min(5, (line.end - line.start) / 2)
+            let a = max(0, Int((mid - half) * rate)), b = min(them.count, Int((mid + half) * rate))
+            guard b - a >= Int(rate) else { continue }
+            let voice = try diarizer.extractSpeakerEmbedding(from: Array(them[a..<b]))
+            rows.append([
+                "index": index, "seconds": (Double(b - a) / rate * 100).rounded() / 100,
+                "voiceprint": voice.map { (Double($0) * 1e5).rounded() / 1e5 },
+            ])
+        }
+        let body: [String: Any] = ["model": "wespeaker_v2", "lines": rows]
+        try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+            .write(to: dir.appendingPathComponent("speakers.json"), options: .atomic)
     }
 
     private static func write(_ lines: [Utterance], dir: URL, speakers: [String]) throws {
