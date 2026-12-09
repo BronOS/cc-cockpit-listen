@@ -147,3 +147,21 @@ test('settings: the Known voices group in each state', () => {
   assert.deepEqual(ppl.people.map((p) => p.text), ['1 sample', '10 samples'])
   assert.equal(ppl.forgetAll, true)
 })
+
+test('viewer lines: gone and the note after a line; base64 samples decoded', () => {
+  const L = P
+  const sp = { labels: [{ label: 'Speaker 1', name: 'Sam' }, { label: 'Speaker 2', name: null }] }
+  const echo = { as: 'Speaker 1', match: 0.8 }
+  assert.equal(L.lineGone({ fix: 'echo' }), true)
+  assert.equal(L.lineGone({ echo }), true)
+  assert.equal(L.lineGone({ echo, fix: 'me' }), false)
+  assert.equal(L.lineGone({ fix: 'moved' }), false)
+  assert.equal(L.lineNote(sp, { echo }), 'left out: the voice of Sam, 0.80, heard by your microphone')
+  assert.equal(L.lineNote(sp, { echo: { as: 'Speaker 2', match: 0.5 }, fix: 'me' }), 'kept as yours; the voice sounded like Speaker 2')
+  assert.equal(L.lineNote(sp, { fix: 'echo' }), 'removed: the call\'s echo')
+  assert.equal(L.lineNote(sp, {}), '')
+  const b = Buffer.alloc(6)
+  ;[0, -32768, 32767].forEach((v, i) => b.writeInt16LE(v, i * 2))
+  assert.deepEqual(Array.from(L.pcm16(b.toString('base64'))), [0, -32768, 32767])
+  assert.equal(L.pcm16('%%%').length, 0)
+})

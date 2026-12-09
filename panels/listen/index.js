@@ -7,7 +7,8 @@
 // error }, diagnostics { text }, guest.
 // Page messages: hello, record, stop, meetings, view { name }, ask { name }, reveal { name }, transcribe { name },
 // diagnostics (answered with diagnostics { text }), confirm { name, label, person } (Confirm a proposal or a voice
-// match, Rename), forget { name, label } (Forget this name).
+// match, Rename), forget { name, label } (Forget this name), fixLine { name, index, text, to }, play { name, id,
+// start, end } (answered with audio { id, part, parts, rate, data } or audio { id, error }).
 ;(function () {
   'use strict'
   const L = globalThis.ListenLogic
@@ -259,7 +260,7 @@
 
   function buildViewer(main) {
     const v = page.viewing
-    const head = el('div', { class: 'section' }, button('Back', () => ((page.viewing = null), (page.renaming = null), render()), 'cc-ghost', 'Back to the meetings'), el('span', { class: 'grow', text: (v.kind === 'draft' ? 'Live draft · ' : 'Transcript · ') + v.date }))
+    const head = el('div', { class: 'section' }, button('Back', () => (stopAudio(true), (page.viewing = null), (page.renaming = null), render()), 'cc-ghost', 'Back to the meetings'), el('span', { class: 'grow', text: (v.kind === 'draft' ? 'Live draft · ' : 'Transcript · ') + v.date }))
     if (v.kind === 'transcript') head.appendChild(button('Ask Claude', () => post({ type: 'ask', name: v.name }), '', 'Open a Claude tab that summarises this meeting into notes.md'))
     main.appendChild(head)
     if (v.loading) return main.appendChild(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner' })))
@@ -277,13 +278,18 @@
     if (head) box.appendChild(el('div', { class: 'head', text: head }))
     for (const l of v.speakers.lines) {
       const me = l.label === 'Me'
+      const note = L.lineNote(v.speakers, l)
+      const playing = audio.line === l.i && audio.name === v.name
       const row = el(
         'p',
-        { class: l.fix === 'echo' ? 'gone' : null },
+        { class: L.lineGone(l) ? 'gone' : null },
         el('span', { class: 't', text: L.stamp(l.start) }),
         el('span', { class: 's' + (me ? ' me' : ''), text: l.speaker + ':' }),
         l.text,
-        l.fix === 'echo' ? el('span', { class: 'small', text: ' (removed: the call\'s echo)' }) : l.fix === 'moved' ? el('span', { class: 'small', text: ' (moved by you)' }) : null,
+        note ? el('span', { class: 'small', text: ' (' + note + ')' }) : null,
+        v.speakers.audio && typeof l.end === 'number'
+          ? el('button', { type: 'button', class: 'cc-ghost fix' + (playing ? ' on' : ''), title: playing ? 'Stop' : 'Play this moment of the recording', 'aria-label': (playing ? 'Stop playing' : 'Play') + ' the line at ' + L.stamp(l.start), on: { click: () => (playing ? stopAudio() : play(v, l)) } }, playing ? '■' : '▶')
+          : null,
         l.label ? el('button', { type: 'button', class: 'cc-ghost fix', title: 'Fix this line', 'aria-label': 'Fix the line at ' + L.stamp(l.start), on: { click: () => ((page.fixing = page.fixing === l.i ? null : l.i), rebuild()) } }, '⋯') : null
       )
       box.appendChild(row)
@@ -295,9 +301,10 @@
   function fixActs(v, l) {
     const fix = (to) => send({ type: 'fixLine', name: v.name, index: l.i, text: l.text, to })
     const acts = []
-    if (l.fix) acts.push(button('Undo', () => fix(null), 'cc-ghost', l.fix === 'echo' ? 'Put this line back' : 'Give this line back to ' + l.label))
+    if (l.fix) acts.push(button('Undo', () => fix(null), 'cc-ghost', l.fix === 'echo' ? 'Put this line back' : l.fix === 'me' ? 'Leave it out again, as the voice check did' : 'Give this line back to ' + l.label))
     if (l.label === 'Me') {
-      if (!l.fix) acts.push(button('Not me: the call\'s echo', () => fix('echo'), 'cc-ghost', 'The microphone heard the speakers: these words are already in the transcript under the person who said them. Removes the line (Undo puts it back).'))
+      if (!l.fix && l.echo) acts.push(button('It was me', () => fix('me'), 'cc-ghost', 'The voice check took this line for someone on the call. Keeps it as yours (Undo leaves it out again).'))
+      else if (!l.fix) acts.push(button('Not me: the call\'s echo', () => fix('echo'), 'cc-ghost', 'The microphone heard the speakers: these words are already in the transcript under the person who said them. Removes the line (Undo puts it back).'))
     } else {
       const choices = L.moveChoices(v.speakers, l)
       if (choices.length) {
@@ -311,6 +318,63 @@
     }
     acts.push(button('Cancel', () => ((page.fixing = null), rebuild()), 'cc-ghost'))
     return el('div', { class: 'acts' }, acts)
+  }
+
+  // ---- playing a line: the host sends the recording's samples (the page's CSP loads no media), Web Audio plays ----
+
+  const audio = { ctx: null, id: 0, want: null, name: null, line: null, at: 0, sources: [] }
+
+  function play(v, l) {
+    stopAudio(true)
+    const C = window.AudioContext || window.webkitAudioContext
+    if (!C) return notice('This browser cannot play sound here.', true)
+    try {
+      // Made and resumed inside the click: a browser lets a page start sound only from a gesture.
+      if (!audio.ctx) audio.ctx = new C()
+      audio.ctx.resume().catch(() => {})
+    } catch {
+      return notice('This browser cannot play sound here.', true)
+    }
+    audio.id += 1
+    Object.assign(audio, { want: audio.id, name: v.name, line: l.i, at: 0, sources: [] })
+    post({ type: 'play', name: v.name, id: audio.id, start: l.start, end: l.end })
+    rebuild()
+  }
+
+  function stopAudio(quiet) {
+    for (const s of audio.sources) {
+      try {
+        s.onended = null
+        s.stop()
+      } catch {}
+    }
+    const was = audio.line !== null
+    Object.assign(audio, { want: null, name: null, line: null, at: 0, sources: [] })
+    if (was && !quiet) rebuild()
+  }
+
+  /** One part of a clip (in order: one port, posted in order), played right after the part before it. */
+  function audioPart(m) {
+    if (m.id !== audio.want || !audio.ctx) return
+    if (m.error) return stopAudio()
+    const ints = L.pcm16(String(m.data || ''))
+    if (!ints.length || !(m.rate >= 3000 && m.rate <= 96000)) return stopAudio()
+    const buf = audio.ctx.createBuffer(1, ints.length, m.rate)
+    const ch = buf.getChannelData(0)
+    for (let i = 0; i < ints.length; i++) ch[i] = ints[i] / 32768
+    const src = audio.ctx.createBufferSource()
+    src.buffer = buf
+    src.connect(audio.ctx.destination)
+    const at = Math.max(audio.ctx.currentTime + 0.05, audio.at)
+    src.start(at)
+    audio.at = at + buf.duration
+    audio.sources.push(src)
+    if (m.part === m.parts - 1) {
+      const id = m.id
+      src.onended = () => {
+        if (audio.want === id) stopAudio()
+      }
+    }
   }
 
   // ---- the speakers of the transcript: names, proposals, Confirm / Rename / Forget this name ----
@@ -386,6 +450,7 @@
       return render()
     }
     if (m.type === 'lines') return addLines(m)
+    if (m.type === 'audio') return audioPart(m)
     if (m.type === 'diagnostics') {
       const d = $('diag')
       if (d) d.textContent = String(m.text || '')
@@ -401,6 +466,7 @@
       const same = !page.viewing.loading
       page.viewing = { name: m.name, date: String(m.date || m.name), kind: m.kind === 'draft' ? 'draft' : 'transcript', text: String(m.text || ''), truncated: !!m.truncated, speakers: m.speakers && typeof m.speakers === 'object' ? m.speakers : null }
       if (same) return rebuild() // a rename or new proposals: the same meeting again
+      stopAudio(true)
       page.renaming = null
       page.fixing = null
       page.mode = null

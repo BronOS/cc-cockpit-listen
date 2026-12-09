@@ -28,6 +28,7 @@ const R = require('./lib/recorder')
 const M = require('./lib/meetings')
 const N = require('./lib/naming')
 const V = require('./lib/voices')
+const A = require('./lib/audio')
 const CLI = require('./lib/cli')
 const { LiveTail, LevelWatch } = require('./lib/live')
 const { askPrompt } = require('./lib/prompt')
@@ -38,7 +39,7 @@ const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
 const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
-const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics', 'confirm', 'forget', 'fixLine'])
+const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics', 'confirm', 'forget', 'fixLine', 'play'])
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -480,13 +481,28 @@ function createListen(ctx, deps = {}) {
         if (t.error) return notice(view, t.error, true)
         const busy = meetingBusy(t.dir)
         if (busy) return notice(view, busy, true)
-        const to = m.to === null || m.to === 'echo' ? m.to : m.to && typeof m.to === 'object' && !Array.isArray(m.to) ? { label: m.to.label, name: m.to.name } : undefined
+        const to = m.to === null || m.to === 'echo' || m.to === 'me' ? m.to : m.to && typeof m.to === 'object' && !Array.isArray(m.to) ? { label: m.to.label, name: m.to.name } : undefined
         if (to === undefined || !Number.isInteger(m.index)) return notice(view, 'Which line?', true)
         const res = N.fixLine(t.dir, { index: m.index, to, text: typeof m.text === 'string' ? m.text : undefined, voicesFile: voicesFile() })
         if (!res.ok) return notice(view, res.message, true)
         viewing.set(view, m.name)
         refreshViewers(m.name, t.dir)
-        return notice(view, to === null ? 'Line put back.' : to === 'echo' ? 'Removed from the transcript as the call\'s echo.' : 'Line moved.', false)
+        return notice(view, to === null ? 'Line put back.' : to === 'echo' ? 'Removed from the transcript as the call\'s echo.' : to === 'me' ? 'Kept as yours.' : 'Line moved.', false)
+      }
+      case 'play': {
+        // A stretch of the recording around a transcript line, both sides mixed (lib/audio.js): owner only like every
+        // panel action (checked above). Sent in parts of 10 s, each under the 1 MiB panel message; `id` is the page's,
+        // so it can drop the parts of a clip it no longer wants.
+        const t = meetingOf(m)
+        if (t.error) return notice(view, t.error, true)
+        if (!Number.isInteger(m.id) || m.id < 0 || m.id > 1e9) return
+        const c = A.clip(t.dir, m.start, m.end)
+        if (!c.ok) {
+          postTo(view, { type: 'audio', id: m.id, error: c.message })
+          return notice(view, c.message, true)
+        }
+        c.parts.forEach((data, part) => postTo(view, { type: 'audio', id: m.id, part, parts: c.parts.length, rate: c.rate, data }))
+        return
       }
       case 'ask': {
         const t = meetingOf(m)

@@ -64,11 +64,11 @@ function voices(names, seed) {
 }
 
 /** A meeting folder with the recorder's files: transcript.json, speakers.json (when prints), session.json, state, audio. */
-function writeMeeting(dir, { lines, prints, model = 'wespeaker_v2', session = { startedAt: '2026-12-04T09:30:15Z', seconds: 600 } }) {
+function writeMeeting(dir, { lines, prints, me, model = 'wespeaker_v2', session = { startedAt: '2026-12-04T09:30:15Z', seconds: 600 } }) {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'transcript.json'), JSON.stringify(lines, null, 2))
   fs.writeFileSync(path.join(dir, 'transcript.md'), '# Meeting transcript\n')
-  if (prints) fs.writeFileSync(path.join(dir, 'speakers.json'), JSON.stringify({ model, lines: prints }))
+  if (prints) fs.writeFileSync(path.join(dir, 'speakers.json'), JSON.stringify({ model, lines: prints, ...(me ? { me } : {}) }))
   if (session) fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify(session))
   fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
 }

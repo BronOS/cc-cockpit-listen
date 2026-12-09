@@ -334,3 +334,65 @@ test('a moved line leaves its label\'s sample; a fix lasts through a confirmatio
   assert.deepEqual(f.json('names.json').lines, undefined)
   assert.match(f.read('transcript.md'), /\*\*Speaker 4:\*\* Nothing from me, Sam\./)
 })
+
+test('Me by voice through the host: a voice-hidden line is shown with whose voice, "It was me" keeps it, Undo leaves it out again', async () => {
+  const f = setup()
+  // Me lines measured on the mic: two clearly the person's (the synthetic voice `lena` stands in for theirs: no Lena is
+  // on this call), one in Sam's voice.
+  writeMeeting(f.dir, {
+    lines: [
+      { speaker: 'Me', start: 0, end: 6, text: 'Morning all.' },
+      { speaker: 'Speaker 1', start: 6, end: 12, text: 'Lena, anything from you?' },
+      { speaker: 'Me', start: 12, end: 17, text: 'Lena anything from you' },
+      { speaker: 'Me', start: 17, end: 23, text: 'Then let us start.' },
+    ],
+    prints: [{ index: 1, seconds: 6, voiceprint: print({ sam: 0.95 }) }],
+    me: [
+      { index: 0, seconds: 6, voiceprint: print({ lena: 0.95 }), mine: 0.95 },
+      { index: 2, seconds: 5, voiceprint: print({ sam: 0.9 }), mine: 0.1 },
+      { index: 3, seconds: 6, voiceprint: print({ lena: 0.93 }), mine: 0.9 },
+    ],
+  })
+  require('../lib/naming').afterPass(f.dir, { voicesFile: f.voicesFile })
+  let md = f.read('transcript.md')
+  assert.doesNotMatch(md, /Lena anything from you/)
+  assert.match(md, /^Left out: 1 "Me" line in the voice of someone on the call/m)
+  assert.equal(f.json('transcript.json')[2].echoOf, 'Speaker 1')
+  await f.panel({ type: 'view', name: A })
+  let v = f.postsTo('desktop').filter((m) => m.type === 'text').pop().speakers
+  assert.equal(v.audio, true)
+  assert.deepEqual(v.lines.map((l) => [l.i, l.fix, l.echo ? l.echo.as : null]), [[0, null, null], [1, null, null], [2, null, 'Speaker 1'], [3, null, null]])
+  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Lena anything from you', to: 'me' })
+  assert.equal(f.last().text, 'Kept as yours.')
+  md = f.read('transcript.md')
+  assert.match(md, /\*\*Me:\*\* Lena anything from you/)
+  assert.doesNotMatch(md, /Left out/)
+  v = f.postsTo('desktop').filter((m) => m.type === 'text').pop().speakers
+  assert.deepEqual([v.lines[2].fix, v.lines[2].echo.as], ['me', 'Speaker 1'])
+  await f.panel({ type: 'fixLine', name: A, index: 1, text: 'Lena, anything from you?', to: 'me' })
+  assert.match(f.last().text, /Only a line of yours/)
+  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Lena anything from you', to: null })
+  assert.doesNotMatch(f.read('transcript.md'), /Lena anything from you/)
+})
+
+test('play: the owner gets the line\'s stretch of the recording in parts; a guest nothing; no audio, an error', async () => {
+  const f = setup()
+  // A real 16-bit WAV for them.wav (the helper writes a stub): 2 s of a constant level.
+  const data = Buffer.alloc(32000 * 2)
+  for (let i = 0; i < 32000; i++) data.writeInt16LE(1000, i * 2)
+  const fmt = Buffer.from([1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0])
+  const ck = (id, b) => Buffer.concat([Buffer.from(id, 'latin1'), Buffer.from(new Uint32Array([b.length]).buffer), b])
+  const body = Buffer.concat([Buffer.from('WAVE'), ck('fmt ', fmt), ck('data', data)])
+  fs.writeFileSync(path.join(f.dir, 'them.wav'), Buffer.concat([ck('RIFF', body).subarray(0, 8), body]))
+  await f.panel({ type: 'play', name: A, id: 7, start: 0.5, end: 1 })
+  const parts = f.postsTo('desktop').filter((m) => m.type === 'audio')
+  assert.deepEqual(parts.map((m) => [m.id, m.part, m.parts, m.rate]), [[7, 0, 1, 16000]])
+  assert.equal(Buffer.from(parts[0].data, 'base64').length, Math.ceil(1.1 * 16000) * 2)
+  await f.panel({ type: 'play', name: A, id: 8, start: 0.5, end: 1 }, 'web:2', 'write')
+  assert.deepEqual(f.postsTo('web:2').map((m) => m.type), ['guest'])
+  await f.panel({ type: 'play', name: A, id: 'x', start: 0.5, end: 1 })
+  assert.equal(f.postsTo('desktop').filter((m) => m.type === 'audio').length, 1, 'a bad id: nothing')
+  fs.rmSync(path.join(f.dir, 'them.wav'))
+  await f.panel({ type: 'play', name: A, id: 9, start: 0.5, end: 1 })
+  assert.deepEqual(f.postsTo('desktop').filter((m) => m.type === 'audio').pop(), { type: 'audio', id: 9, error: 'No recording to play: the meeting\'s audio files are gone or cannot be read.' })
+})

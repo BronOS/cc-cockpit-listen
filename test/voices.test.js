@@ -277,3 +277,108 @@ test('samples: a meeting\'s label gives one sample, taken back from whoever had 
   const text = V.voicesText(v)
   assert.deepEqual(V.parseVoices(text).people[0].samples.length, 10, 'voicesText reads back')
 })
+
+// ---------- "Me" lines by voice (design-voices.md §7) ----------
+
+/** A meeting with Me lines measured on the mic: rows [label, seconds, print, mine?]. */
+function meMeeting(rows) {
+  const lines = []
+  const prints = new Map()
+  const me = new Map()
+  let t = 0
+  rows.forEach(([label, secs, vp, mine], i) => {
+    lines.push({ speaker: label, start: t, end: t + secs, text: `line ${i}`, label })
+    if (vp && label === 'Me') me.set(i, { seconds: Math.min(secs, 10), voiceprint: vp, mine: mine === undefined ? null : mine })
+    else if (vp) prints.set(i, { seconds: Math.min(secs, 10), voiceprint: vp })
+    t += secs
+  })
+  return { lines, prints, me }
+}
+
+test('Me by voice: a Me line in the voice of someone on the call is left out; the person\'s own lines never', () => {
+  // The person (ruth here) on the mic, clearly theirs; Speaker 1 (sam) and Speaker 2 (tomas) on the call.
+  const m = meMeeting([
+    ['Me', 6, print({ ruth: 0.95 }), 0.95],
+    ['Speaker 1', 8, print({ sam: 0.95 })],
+    ['Me', 4, print({ ruth: 0.93 }), 0.9],
+    ['Me', 5, print({ sam: 0.9, ruth: 0.1 }), 0.15], // the call heard by the mic: sam's voice
+    ['Speaker 2', 6, print({ tomas: 0.95 })],
+    ['Me', 3, print({ ruth: 0.6, sam: 0.3 }), 0.5], // the person over a loud call: still theirs
+    ['Me', 4, print({ lena: 0.9 }), 0.1], // a voice nobody on the call has: kept (not shown to be echo)
+    ['Me', 4, print({ tomas: 0.5, ruth: 0.42 }), 0.2], // close to the person's voice too: kept
+  ])
+  const e = V.echoLines(m)
+  assert.deepEqual([...e.keys()], [3])
+  assert.equal(e.get(3).as, 'Speaker 1')
+  const r = V.match({ ...m, people: [], confirmed: {} })
+  assert.deepEqual(r.lines[3], { hidden: true, voice: true, as: 'Speaker 1', match: e.get(3).match })
+  const out = V.relabel(m.lines, r)
+  assert.deepEqual(out[3], { echoOf: 'Speaker 1', end: 23, hidden: 'echo', match: e.get(3).match, speaker: 'Me', start: 18, text: 'line 3' })
+  const md = V.renderMarkdown({ lines: out, result: r, session: null })
+  assert.match(md, /^Left out: 1 "Me" line in the voice of someone on the call \(the call heard by your microphone\)$/m)
+  assert.doesNotMatch(md, /line 3/)
+  assert.doesNotMatch(md, /Corrected by hand/)
+})
+
+test('Me by voice: too little of the person\'s voice judges nothing; few clear lines fall back to the Me lines\' mean', () => {
+  const echo = print({ sam: 0.7 })
+  // One clear line of 3 s: under ME_PROFILE_SECONDS, and two Me lines are too few for the fallback.
+  let m = meMeeting([['Me', 3, print({ ruth: 0.9 }), 0.9], ['Speaker 1', 8, print({ sam: 0.9 })], ['Me', 5, echo, 0.1]])
+  assert.equal(V.echoLines(m).size, 0)
+  // No EchoGate scores (null) but most Me lines are the person's: the mean of the Me lines finds them.
+  m = meMeeting([
+    ['Me', 6, print({ ruth: 0.9 })],
+    ['Me', 6, print({ ruth: 0.88 })],
+    ['Me', 6, print({ ruth: 0.92 })],
+    ['Speaker 1', 8, print({ sam: 0.9 })],
+    ['Me', 5, echo],
+  ])
+  assert.deepEqual([...V.echoLines(m).keys()], [4])
+  // No call voices measured (an older speakers.json, or no them lines): nothing.
+  assert.equal(V.echoLines({ ...m, prints: new Map() }).size, 0)
+  assert.equal(V.echoLines({ ...m, me: undefined }).size, 0)
+})
+
+test('Me by voice: the person\'s fixes win: "me" keeps a voice-hidden line, "echo" hides any Me line', () => {
+  const m = meMeeting([
+    ['Me', 6, print({ ruth: 0.9 }), 0.95],
+    ['Me', 6, print({ ruth: 0.9 }), 0.95],
+    ['Speaker 1', 8, print({ sam: 0.9 })],
+    ['Me', 5, print({ sam: 0.6 }), 0.1],
+  ])
+  let r = V.match({ ...m, people: [], confirmed: {}, fixes: { 3: 'me' } })
+  assert.equal(r.lines[3], null)
+  r = V.match({ ...m, people: [], confirmed: {}, fixes: { 0: 'echo', 2: 'me' } })
+  assert.deepEqual(r.lines[0], { hidden: true, fixed: true })
+  assert.equal(r.lines[2], null, "'me' on another speaker's line is ignored")
+  const md = V.renderMarkdown({ lines: V.relabel(m.lines, r), result: r, session: null })
+  assert.match(md, /^Left out: 1 "Me" line in the voice/m)
+  assert.match(md, /^Corrected by hand: 1 "Me" line removed as the call's echo$/m)
+})
+
+test('speakers.json `me`: read with the EchoGate score; an entry on a line that is not Me means another pass', () => {
+  const lines = V.parseTranscript(JSON.stringify([
+    { speaker: 'Me', start: 0, end: 4, text: 'a' },
+    { speaker: 'Speaker 1', start: 4, end: 9, text: 'b' },
+  ]))
+  const vp = Array.from(print({ ruth: 0.9 }))
+  const p = V.parseSpeakers(JSON.stringify({ model: 'wespeaker_v2', lines: [], me: [{ index: 0, seconds: 4, voiceprint: vp, mine: 1.7 }] }), lines)
+  assert.equal(p.me.get(0).mine, 1)
+  assert.equal(V.parseSpeakers(JSON.stringify({ model: 'wespeaker_v2', lines: [], me: [{ index: 0, seconds: 4, voiceprint: vp, mine: null }] }), lines).me.get(0).mine, null)
+  assert.equal(V.parseSpeakers(JSON.stringify({ model: 'wespeaker_v2', lines: [], me: [{ index: 1, seconds: 4, voiceprint: vp }] }), lines), null)
+  assert.equal(V.parseSpeakers(JSON.stringify({ model: 'wespeaker_v2', lines: [] }), lines).me.size, 0, 'an older recorder: no me')
+})
+
+test('names.json: a line moved to a label reads back (0.3.1 threw on it), and the "me" fix', () => {
+  const n = V.parseNames(JSON.stringify({ lines: { 3: { label: 'Speaker 2' }, 4: { label: 'Speaker 9' }, 5: 'me', 6: 'mine' } }), ['Speaker 1', 'Speaker 2'])
+  assert.deepEqual(n.lines, { 3: { label: 'Speaker 2' }, 5: 'me' })
+})
+
+test('Me by voice: echo EchoGate scored as clear never becomes the person\'s voice, however much of it there is', () => {
+  // Four of the person's lines and six echo lines of Sam that EchoGate kept as clearly the mic's (mine 0.9).
+  const rows = [['Speaker 1', 8, print({ sam: 0.95 })]]
+  for (let k = 0; k < 4; k++) rows.push(['Me', 4, print({ ruth: 0.93 }), 0.9])
+  for (let k = 0; k < 6; k++) rows.push(['Me', 4, print({ sam: 0.9, ruth: 0.1 }), 0.9])
+  const e = V.echoLines(meMeeting(rows))
+  assert.deepEqual([...e.keys()], [5, 6, 7, 8, 9, 10])
+})

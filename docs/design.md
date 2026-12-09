@@ -71,8 +71,9 @@ Binary: `<app>/Contents/MacOS/listen-recorder`. `<home>` is the plugin's `ctx.ap
   - Writes `me.wav` (microphone) and `them.wav` (all system audio, a Core Audio process tap), 16 kHz mono 16-bit, on one
     clock; `live.jsonl` (one JSON line per live line: `{ start, end, speaker, text }`, `speaker` is `Me` or `Others`, D5), `live.md` (the same for people), `record.log`, `session.json`.
 - `transcribe --home <home> <meetingDir>`: the final pass (VAD regions decoded one by one with Parakeet Ultra, speakers
-  by Nemotron 3 Diarization offline, the call heard through the speakers taken out of `Me` by `EchoGate`, D5) into `transcript.md` and `transcript.json`, then `speakers.json` (a voiceprint per line of the others of 1.5 s or
-  more, for naming speakers: `design-voices.md`). Prints
+  by Nemotron 3 Diarization offline, the call heard through the speakers taken out of `Me` by `EchoGate`, D5) into `transcript.md` and `transcript.json`, then `speakers.json` (a voiceprint per line of 1.5 s or
+  more, the others' from `them.wav` for naming speakers and the "Me" lines' from `me.wav` with EchoGate's score, in `me`,
+  for leaving out the call heard by the mic: `design-voices.md` §6-7). Prints
   `progress: <step>` lines and a last summary line; exit 0 on success.
 - `prepare --home <home>`: downloads and compiles every model into `<home>/models` (Parakeet Ultra, Silero VAD,
   Nemotron 3 `offline`, WeSpeaker v2 with its pyannote segmentation model in `models/speaker-diarization`), printing `progress: <model>` lines. Idempotent; safe to re-run after an interruption.

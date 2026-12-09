@@ -173,3 +173,62 @@ Voiceprints of colleagues are biometric data, so only the person's click ever ad
 - Known gaps: a confirmed name covers every line of its label, so confirming Speaker 7 as Sam names the fragments
   above Sam too (the person's word wins, design §3.4; the panel shows the left count before the click). Voices learned later reach an already transcribed meeting only at a confirmation there or Transcribe
   again; projects sharing one meetings folder share `voices.json` with no lock between their hosts.
+
+## 7. "Me" lines by voice (0.4.0)
+
+Oleg, 2026-12-09: "it still detecting "Me" mistacly in many times, that's brings me back to point 1, if the sample
+works very good, it might be make sense to detect me by the same algo?". A "Me" line is the microphone; without headphones the mic also hears the call.
+EchoGate (design.md D5) takes most of that out word by word, and what it keeps shows up as "Me" lines in other
+people's words.
+
+- **The recorder measures the "Me" lines too.** `speakers.json` gains `me`: a voiceprint per "Me" line of 1.5 s or
+  more, taken from `me.wav` as recorded (echo included), with `mine`, EchoGate's share of that line's speech that
+  survived taking the call out (null: no speech frame to judge). A key of its own, because an older plugin refuses a
+  whole file whose `lines` name a "Me" line. The recorder only measures; the plugin decides.
+- **The person's voice comes from the same meeting.** It is the mean of the "Me" lines with `mine` 0.7 or more (two
+  lines and 5 s at least), leaving out every line that sounds like a call label (0.4 or more): the echo EchoGate kept
+  can score as clear too, and enough of it made the mean the call's. With fewer, it is the mean of every such "Me"
+  line, then only the lines within 0.5 of it, and then three lines are needed: with two, one may be the echo and each
+  would vouch for the other. A line of the profile is judged against the profile without it. No `voices.json`, so it
+  works with Recognise voices off.
+- **The call's voices are this meeting's labels.** Each label's mean over its own lines (measured on `them.wav`).
+- **The rule.** A "Me" line is left out when its voice is under 0.4 to the person's and 0.4 or more to a call label,
+  0.15 over the person's. Otherwise it stays: a voice that is nobody on the call (a colleague in the room) is not
+  echo.
+- **What it rests on (the 2026-12-04 meeting, laptop speakers, on this Mac only).** The person's 19 measured "Me" lines
+  scored 0.52 to 0.93 against their own voice (0.52 is one word) and 0.27 at most against any call label. The others'
+  107 lines measured on the mic (what echo is), without the person talking over them: 0.28 at most against the
+  person, the right call label first in 105, at 0.48 or more in 9 of 10. Planting those as extra "Me" lines (the
+  call's own lines kept, as with real echo): all 120 planted, 115 left out, whether EchoGate's score was 0.3 or 0.8;
+  40 planted, 38. None of the person's 19 lines was left out in any run. Before the profile left out call-like lines,
+  40 planted at 0.8 found 23 and 120 found none. This is simulated echo: the meeting has no real wrong "Me" line under
+  today's EchoGate, so the first real test is a meeting where the person saw them. One meeting, one room, one set of
+  speakers: the thresholds carry its limits.
+- **What the person sees.** `transcript.md` leaves the line out and says how many at the top ("Left out: N "Me" lines
+  in the voice of someone on the call"); `transcript.json` keeps it with `hidden: "echo"`, `echoOf` (the call label)
+  and `match`. The panel shows it struck through with whose voice it was, and its ⋯ menu offers **It was me**
+  (`names.json` › `lines` › `"me"`, which keeps the line; Undo leaves it out again). Fixes still start again with a
+  new final pass, "It was me" included (point 3 of that message, left alone on Oleg's call: "i think this problem will
+  gone"). The voice check runs again on every pass, so an echo line it catches is caught again; one it got wrong (the
+  person's own line left out) is left out again after Transcribe again until "It was me" is pressed again.
+- **Not covered.** A "Me" line under 1.5 s has no voiceprint and stays as EchoGate left it (8 of the 27 "Me" lines of
+  the 2026-12-04 meeting; EchoGate's own notes describe leftover echo as single words, so this may be a good part of
+  what remains). A long line mixing the person's words and echo is judged as one voice: the person's words usually
+  win it, so it stays. Meetings transcribed before 0.4.0 have no `me` voiceprints: Transcribe again measures them
+  (and starts that meeting's names and fixes over).
+
+## 8. Playing a line (0.4.0)
+
+Oleg, same message: "it could be i already don't remember by hard who saied that. Is there any chance to find in
+recorded audio file this timestamp and play it?"
+
+- Each line of the transcript in the panel has a **▶** (while `me.wav` or `them.wav` is still there). The host reads
+  the line's span (0.3 s more on each side, 30 s at most) from both files by byte range, mixes them, raises a quiet
+  stretch (up to 4x) and sends 16-bit samples in parts of 10 s (`audio { id, part, parts, rate, data }`; a panel
+  message is capped at 1 MiB). The page plays them through Web Audio: its CSP has no `media-src`, so an `<audio>`
+  element could not load them. The WAV chunks are walked (the recorder's files carry JUNK and FLLR before `data`), and
+  a `data` size the file does not have (a recording cut short) is read as far as the file goes.
+- Owner only, like every panel action; a guest's page gets nothing of the recording. A link in place of a WAV file is
+  not read.
+- Not checked by a test: that sound comes out of the real panel (the headless browser has no audio device). The page
+  starts its `AudioContext` inside the click, as browsers require.

@@ -2,7 +2,7 @@ import FluidAudio
 import Foundation
 
 /// The recorder's version: the plugin pins it (lib/pins.js) and checks it after Install.
-let recorderVersion = "0.3.0"
+let recorderVersion = "0.4.0"
 
 /// Where every model lives: `<home>/models`, `<home>` being the plugin's own data folder. Never
 /// FluidAudio's default (~/Library/Application Support/FluidAudio): Remove in the plugin must be

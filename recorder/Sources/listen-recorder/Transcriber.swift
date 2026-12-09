@@ -117,7 +117,7 @@ enum Transcriber {
         // An older speakers.json would describe another run's lines (indexes into an older transcript.json).
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("speakers.json"))
         do {
-            try await writeVoiceprints(all, them: themSamples, dir: dir, home: home)
+            try await writeVoiceprints(all, me: meSamples, them: themSamples, gate: gate, dir: dir, home: home)
         } catch {
             print("warning: no voiceprints (\(error))")
         }
@@ -222,28 +222,48 @@ enum Transcriber {
         word.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    /// `speakers.json`: a voiceprint (WeSpeaker v2, 256 numbers, L2-normalised) for each of the others' lines of
-    /// 1.5 s or more, from its middle 10 s at most (the model's window). `index` is the line's position in
-    /// transcript.json, which is written from the same array. The plugin matches them against the project's known
-    /// voices and relabels the transcript (docs/design-voices.md); the recorder only measures. On the 2026-12-04
-    /// meeting: 122 lines in about 10 s; shorter lines gave too little voice to tell people apart.
-    private static func writeVoiceprints(_ lines: [Utterance], them: [Float], dir: URL, home: Home) async throws {
+    /// `speakers.json`: a voiceprint (WeSpeaker v2, 256 numbers, L2-normalised) for each line of 1.5 s or more, from
+    /// its middle 10 s at most (the model's window). `index` is the line's position in transcript.json, which is
+    /// written from the same array. The plugin matches them against the project's known voices and relabels the
+    /// transcript (docs/design-voices.md); the recorder only measures. On the 2026-12-04 meeting: 122 lines in about
+    /// 10 s; shorter lines gave too little voice to tell people apart.
+    ///
+    /// `lines` are the others' lines, measured on them.wav. `me` are the "Me" lines, measured on me.wav (the mic as
+    /// recorded, echo included), each with `mine`, EchoGate's share of the line's speech that survived taking the call
+    /// out (null: no speech frame to judge): the plugin learns the person's own voice from the clearly-theirs lines
+    /// and hides a "Me" line whose voice is someone on the call (the echo EchoGate's word rule kept). A separate key,
+    /// because an older plugin refuses a whole file whose `lines` name a "Me" line.
+    private static func writeVoiceprints(
+        _ lines: [Utterance], me: [Float], them: [Float], gate: EchoGate, dir: URL, home: Home
+    ) async throws {
         let rate = 16_000.0
         let models = try await DiarizerModels.download(to: home.diarizer)
         let diarizer = DiarizerManager()
         diarizer.initialize(models: models)
-        var rows: [[String: Any]] = []
-        for (index, line) in lines.enumerated() where line.speaker != "Me" && line.end - line.start >= 1.5 {
+        func measure(_ line: Utterance, _ samples: [Float]) throws -> [String: Any]? {
+            guard line.end - line.start >= 1.5 else { return nil }
             let mid = (line.start + line.end) / 2, half = min(5, (line.end - line.start) / 2)
-            let a = max(0, Int((mid - half) * rate)), b = min(them.count, Int((mid + half) * rate))
-            guard b - a >= Int(rate) else { continue }
-            let voice = try diarizer.extractSpeakerEmbedding(from: Array(them[a..<b]))
-            rows.append([
-                "index": index, "seconds": (Double(b - a) / rate * 100).rounded() / 100,
+            let a = max(0, Int((mid - half) * rate)), b = min(samples.count, Int((mid + half) * rate))
+            guard b - a >= Int(rate) else { return nil }
+            let voice = try diarizer.extractSpeakerEmbedding(from: Array(samples[a..<b]))
+            return [
+                "seconds": (Double(b - a) / rate * 100).rounded() / 100,
                 "voiceprint": voice.map { (Double($0) * 1e5).rounded() / 1e5 },
-            ])
+            ]
         }
-        let body: [String: Any] = ["model": "wespeaker_v2", "lines": rows]
+        var rows: [[String: Any]] = [], mine: [[String: Any]] = []
+        for (index, line) in lines.enumerated() {
+            let isMe = line.speaker == "Me"
+            guard var row = try measure(line, isMe ? me : them) else { continue }
+            row["index"] = index
+            if isMe {
+                row["mine"] = gate.mine(start: line.start, end: line.end).map { ($0 * 1000).rounded() / 1000 } ?? NSNull()
+                mine.append(row)
+            } else {
+                rows.append(row)
+            }
+        }
+        let body: [String: Any] = ["model": "wespeaker_v2", "lines": rows, "me": mine]
         try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
             .write(to: dir.appendingPathComponent("speakers.json"), options: .atomic)
     }

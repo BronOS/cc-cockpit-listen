@@ -59,6 +59,8 @@ The final transcript calls the others `Speaker 1`, `Speaker 2` and so on. To put
 - **Ask Claude proposes names.** Its first step looks for clues in the transcript ("Lena, anything from you?" and then Speaker 4 answers) and hands each proposal, with its quote and time, to the plugin with `ccc listen names <meeting> -` (JSON on stdin). That only stores proposals: nothing is renamed yet.
 - **You confirm them.** View transcript shows each speaker with its name and where it came from: recognised by voice, named by you, or not named. Under a speaker, **Confirm** takes a proposal; **Rename…** takes a name you type (names you confirmed before are offered first); **Forget name** turns it back into `Speaker N`. The transcript (`transcript.md` and `transcript.json`) is rewritten with the names at once; `transcript.json` keeps the recorder's label of each line in `label`. Only you can do this, in the panel: not a guest, and not `ccc`.
 - **Fixing one line.** Each line of the transcript has a **⋯** menu. On a line of yours that was really the call heard through your speakers: **Not me: the call's echo** removes it (those words are already in the transcript under whoever said them). On anyone else's line: **This was…** moves that line alone to another speaker or a known name. **Undo** puts a line back. The header says how many lines you corrected; a fix never teaches a voice, and Transcribe again starts the fixes over.
+- **Your lines, checked by voice.** Without headphones your microphone also hears the call. Listen learns your voice from the meeting itself and leaves out a "Me" line whose voice is clearly someone on the call; the header says how many, and the panel shows each one struck through with whose voice it was. If it was you after all, **It was me** in its **⋯** menu keeps it.
+- **▶ plays a line.** Not sure who said something? The **▶** beside a line plays that moment of the recording, both sides of the call (while the audio files are still in the meeting's folder).
 - **Transcribe again** starts the meeting's names over, because a new pass can number the speakers differently.
 
 ### Recognise voices
@@ -91,7 +93,7 @@ Each meeting gets its own folder, named for when it started, such as `2026-12-04
 | `them.wav` | everything the Mac played (16 kHz mono) |
 | `live.md`, `live.jsonl` | the live draft |
 | `transcript.md`, `transcript.json` | the final transcript (with names, once speakers are named) |
-| `speakers.json` | the others' voiceprints, one per line of 1.5 s or more |
+| `speakers.json` | voiceprints, one per line of 1.5 s or more: the others' and (in `me`) yours, to tell your voice from the call's |
 | `names.json` | proposed and confirmed speaker names |
 | `notes.md` | Claude's notes, after Ask Claude |
 | `record.log`, `session.json` | the recorder's log |

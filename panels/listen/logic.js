@@ -173,6 +173,42 @@ function headerText(text) {
   return (i === -1 ? t : t.slice(0, i)).trim()
 }
 
+/** Whether a transcript line is left out of the text: removed by the person, or by the voice check and not kept. */
+function lineGone(l) {
+  return !!l && (l.fix === 'echo' || (!!l.echo && l.fix !== 'me'))
+}
+
+/** The small note after a line in the viewer: what was done to it and by whom, or ''. */
+function lineNote(sp, l) {
+  if (!l) return ''
+  if (l.fix === 'echo') return 'removed: the call\'s echo'
+  if (l.fix === 'moved') return 'moved by you'
+  if (l.echo) {
+    const r = sp && Array.isArray(sp.labels) ? sp.labels.find((x) => x.label === l.echo.as) : null
+    const who = (r && r.name) || l.echo.as
+    if (l.fix === 'me') return 'kept as yours; the voice sounded like ' + who
+    return 'left out: the voice of ' + who + ', ' + Number(l.echo.match).toFixed(2) + ', heard by your microphone'
+  }
+  return ''
+}
+
+/** base64 of 16-bit little-endian samples (the host's audio parts) -> Int16Array; empty on anything else. */
+function pcm16(b64) {
+  let bin
+  try {
+    bin = atob(b64)
+  } catch {
+    return new Int16Array(0)
+  }
+  const n = bin.length >> 1
+  const out = new Int16Array(n)
+  for (let i = 0; i < n; i++) {
+    const v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8)
+    out[i] = v >= 0x8000 ? v - 0x10000 : v
+  }
+  return out
+}
+
 /** A quick check of a typed name before it is sent (the host checks it again, fully): an error text or null. */
 function nameError(text) {
   const t = String(text || '').trim()
@@ -191,6 +227,6 @@ function speakersNote(sp) {
   return 'Confirming a name keeps that speaker\'s voice in this project to recognise them in later meetings.'
 }
 
-const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, speakerSource, speakerRows, nameChoices, nameError, speakersNote, moveChoices, headerText }
+const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, speakerSource, speakerRows, nameChoices, nameError, speakersNote, moveChoices, headerText, lineGone, lineNote, pcm16 }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.ListenLogic = api
