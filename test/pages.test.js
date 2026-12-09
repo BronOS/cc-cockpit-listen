@@ -115,6 +115,14 @@ test('panel: speaker rows, their source, the names a rename offers, a typed name
   assert.equal(P.speakerSource({ source: null, split: {} }, { recognise: false }), 'not named')
   assert.deepEqual(P.nameChoices(sp, 'Speaker 4'), ['Tomas', 'Sam', 'Lena'])
   assert.deepEqual(P.nameChoices(sp, 'Speaker 1'), ['Tomas', 'Sam'], 'one per person, known names first')
+  // This was…: the other labels with their names, then known names not on a label; nothing for a Me line.
+  assert.deepEqual(
+    P.moveChoices({ labels: [{ label: 'Speaker 1', name: 'Sam' }, { label: 'Speaker 4', name: null }], known: ['Sam', 'Tomas'] }, { label: 'Speaker 1', fix: null }).map((c) => [c.text, c.to]),
+    [['Speaker 4', { label: 'Speaker 4' }], ['Tomas', { name: 'Tomas' }]]
+  )
+  assert.equal(P.moveChoices({ labels: [{ label: 'Speaker 1' }], known: [] }, { label: 'Speaker 1', fix: 'moved' })[0].text, 'Speaker 1', 'a moved line may go back to its label')
+  assert.deepEqual(P.moveChoices({ labels: [{ label: 'Speaker 1' }], known: ['Sam'] }, { label: 'Me' }), [])
+  assert.equal(P.headerText('# Meeting transcript\n\nStarted: x\nSpeakers: Me\n\n[00:01] **Me:** Hi\n'), '# Meeting transcript\n\nStarted: x\nSpeakers: Me')
   assert.equal(P.nameError(' Lena '), null)
   for (const bad of ['', '  ', 'Me', 'Speaker 2', 'x'.repeat(61)]) assert.ok(P.nameError(bad), bad)
   assert.match(P.speakersNote({ recognise: false }), /off for this project/)

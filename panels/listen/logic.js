@@ -145,6 +145,34 @@ function nameChoices(sp, label) {
   return out
 }
 
+/**
+ * Where "This was…" may move one of the others' lines: the meeting's other labels (shown with their names) and the
+ * known names not already on a label. [{ value, text, to }] with `to` the fix sent to the host.
+ */
+function moveChoices(sp, line) {
+  if (!sp || !Array.isArray(sp.labels) || !line || !line.label || line.label === 'Me') return []
+  const out = []
+  const seen = new Set()
+  for (const r of sp.labels) {
+    if (r.name) seen.add(lower(r.name))
+    if (r.label === line.label && !line.fix) continue
+    out.push({ value: 'l:' + r.label, text: r.name ? r.name + ' (' + r.label + ')' : r.label, to: { label: r.label } })
+  }
+  for (const n of sp.known || []) {
+    if (seen.has(lower(n))) continue
+    seen.add(lower(n))
+    out.push({ value: 'n:' + n, text: n, to: { name: n } })
+  }
+  return out
+}
+
+/** The transcript header above its lines (title, Started, Speakers, Recognised, Corrected): the text before the first stamp. */
+function headerText(text) {
+  const t = String(text || '')
+  const i = t.search(/^\[\d/m)
+  return (i === -1 ? t : t.slice(0, i)).trim()
+}
+
 /** A quick check of a typed name before it is sent (the host checks it again, fully): an error text or null. */
 function nameError(text) {
   const t = String(text || '').trim()
@@ -163,6 +191,6 @@ function speakersNote(sp) {
   return 'Confirming a name keeps that speaker\'s voice in this project to recognise them in later meetings.'
 }
 
-const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, speakerSource, speakerRows, nameChoices, nameError, speakersNote }
+const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, speakerSource, speakerRows, nameChoices, nameError, speakersNote, moveChoices, headerText }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.ListenLogic = api

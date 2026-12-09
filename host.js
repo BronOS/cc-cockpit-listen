@@ -38,7 +38,7 @@ const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
 const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
-const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics', 'confirm', 'forget'])
+const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics', 'confirm', 'forget', 'fixLine'])
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -472,6 +472,21 @@ function createListen(ctx, deps = {}) {
         if (res.modelChanged) return notice(view, `${m.label} is ${named} in this meeting. Its voice was not kept: the known voices were measured with another voice model. Forget all voices in Listen's settings, then confirm the names again.`, true)
         pushVoices()
         return notice(view, `${m.label} is ${named}${res.sample ? '; their voice is kept to recognise them in later meetings.' : '.'}`, false)
+      }
+      case 'fixLine': {
+        // One line fixed by the person (Not me: the call's echo; This was…; Undo): owner only like every panel action
+        // (checked above), never while the recorder may write the meeting's files. No voice sample is ever kept.
+        const t = meetingOf(m)
+        if (t.error) return notice(view, t.error, true)
+        const busy = meetingBusy(t.dir)
+        if (busy) return notice(view, busy, true)
+        const to = m.to === null || m.to === 'echo' ? m.to : m.to && typeof m.to === 'object' && !Array.isArray(m.to) ? { label: m.to.label, name: m.to.name } : undefined
+        if (to === undefined || !Number.isInteger(m.index)) return notice(view, 'Which line?', true)
+        const res = N.fixLine(t.dir, { index: m.index, to, text: typeof m.text === 'string' ? m.text : undefined, voicesFile: voicesFile() })
+        if (!res.ok) return notice(view, res.message, true)
+        viewing.set(view, m.name)
+        refreshViewers(m.name, t.dir)
+        return notice(view, to === null ? 'Line put back.' : to === 'echo' ? 'Removed from the transcript as the call\'s echo.' : 'Line moved.', false)
       }
       case 'ask': {
         const t = meetingOf(m)

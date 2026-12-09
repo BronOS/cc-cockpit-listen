@@ -148,6 +148,17 @@ Voiceprints of colleagues are biometric data, so only the person's click ever ad
 - **A sample leaves out other voices.** A confirmation's sample leaves out the label's lines whose own voice ranks
   another known person first at 0.40, unless every line does (then it is the person correcting a wrong match, and the
   whole label is the sample).
+- **Per-line fixes (0.3.1, Oleg 2026-12-08: "sometimes it detects somebody as Me and i don't have any tool to re-pin
+  it").** Each line of the transcript in the panel has a ⋯ menu. On a Me line: **Not me: the call's echo**. A wrong
+  Me line is the call heard through the speakers, and its words are also in the call's own track under whoever said
+  them, so the line is hidden (left out of `transcript.md`, and so of Ask Claude; kept in `transcript.json` as
+  `hidden: "echo"`), never moved. On another speaker's line: **This was…** (the meeting's other labels and the known
+  names), which moves that line only (`fixed: true` in `transcript.json`). **Undo** puts a line back. Fixes live in
+  `names.json` › `lines` (index to `"echo"`, `{ label }` or `{ name }`), win over voices and confirmed names, are
+  counted in the header ("Corrected by hand: …"), are refused when the line's text is not the one the panel showed,
+  and start again with a new final pass, like the names. A fix never adds a voice sample, and a moved line leaves
+  its label's sample. Owner only, like every naming action. The reverse mistake (the person's own words dropped as
+  echo) has no fix: the words are not in the transcript.
 - `ccc listen names <meeting> -` (the `-` reads stdin; a plain `stdin` would make `status` and `stop` wait on it).
 - A sample carries its `label`: (meeting, label) is one sample, which a rename or Forget this name takes back. A
   confirmation needs a real meeting folder name (a sample under another name would be dropped at the next read).

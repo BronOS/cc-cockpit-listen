@@ -58,6 +58,7 @@ The final transcript calls the others `Speaker 1`, `Speaker 2` and so on. To put
 
 - **Ask Claude proposes names.** Its first step looks for clues in the transcript ("Lena, anything from you?" and then Speaker 4 answers) and hands each proposal, with its quote and time, to the plugin with `ccc listen names <meeting> -` (JSON on stdin). That only stores proposals: nothing is renamed yet.
 - **You confirm them.** View transcript shows each speaker with its name and where it came from: recognised by voice, named by you, or not named. Under a speaker, **Confirm** takes a proposal; **Rename…** takes a name you type (names you confirmed before are offered first); **Forget name** turns it back into `Speaker N`. The transcript (`transcript.md` and `transcript.json`) is rewritten with the names at once; `transcript.json` keeps the recorder's label of each line in `label`. Only you can do this, in the panel: not a guest, and not `ccc`.
+- **Fixing one line.** Each line of the transcript has a **⋯** menu. On a line of yours that was really the call heard through your speakers: **Not me: the call's echo** removes it (those words are already in the transcript under whoever said them). On anyone else's line: **This was…** moves that line alone to another speaker or a known name. **Undo** puts a line back. The header says how many lines you corrected; a fix never teaches a voice, and Transcribe again starts the fixes over.
 - **Transcribe again** starts the meeting's names over, because a new pass can number the speakers differently.
 
 ### Recognise voices

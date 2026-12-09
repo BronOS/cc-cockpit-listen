@@ -276,3 +276,61 @@ test('correcting a wrong voice match: every line takes the confirmed name, and t
   const v = f.json('voices.json', f.meetings)
   assert.deepEqual(v.people.map((p) => [p.name, p.samples.map((s) => s.meeting + ' ' + s.label)]), [['Sam', [B + ' Speaker 2']], ['Lena', [A + ' Speaker 4']], ['Tomas', [A + ' Speaker 1']]])
 })
+
+test('per-line fixes: a Me line hidden as echo, a line moved, undo; refusals; never a voice sample', async () => {
+  const f = setup()
+  // A Me line is only ever removed as echo (its words are also in the call's track): hidden in transcript.md,
+  // kept in transcript.json, counted in the header.
+  await f.panel({ type: 'fixLine', name: A, index: 0, text: 'Morning.', to: 'echo' })
+  assert.equal(f.last().text, 'Removed from the transcript as the call\'s echo.')
+  let md = f.read('transcript.md')
+  assert.doesNotMatch(md, /Morning\./)
+  assert.match(md, /^Corrected by hand: 1 "Me" line removed as the call's echo$/m)
+  assert.deepEqual(f.json('transcript.json')[0], { end: 3, hidden: 'echo', speaker: 'Me', start: 0, text: 'Morning.' })
+  // Another speaker's line moved to a name: that line only, its label's other lines unchanged.
+  await f.panel({ type: 'fixLine', name: A, index: 3, text: 'Okay.', to: { name: 'Ruth' } })
+  md = f.read('transcript.md')
+  assert.match(md, /\*\*Ruth:\*\* Okay\./)
+  assert.match(md, /\*\*Speaker 1:\*\* Lena, anything from you\?/)
+  assert.match(md, /^Corrected by hand: 1 line moved to another speaker, 1 "Me" line removed as the call's echo$/m)
+  assert.deepEqual(f.json('names.json').lines, { 0: 'echo', 3: { name: 'Ruth' } })
+  // The panel sees each line with its fix.
+  const view = f.postsTo('desktop').filter((m) => m.type === 'text').pop().speakers.lines
+  assert.deepEqual(view.map((l) => [l.i, l.speaker, l.fix]), [[0, 'Me', 'echo'], [1, 'Speaker 1', null], [2, 'Speaker 4', null], [3, 'Ruth', 'moved']])
+  // Refused: echo on someone else's line, a move of a Me line, an unknown label, a stale text, an unknown line.
+  const refused = async (m, re) => {
+    await f.panel({ type: 'fixLine', name: A, ...m })
+    assert.equal(f.last().error, true, JSON.stringify(m))
+    assert.match(f.last().text, re)
+  }
+  await refused({ index: 2, text: 'Nothing from me, Sam.', to: 'echo' }, /Only a line of yours/)
+  await refused({ index: 0, text: 'Morning.', to: { name: 'Ruth' } }, /only be removed as the call's echo/)
+  await refused({ index: 2, text: 'Nothing from me, Sam.', to: { label: 'Speaker 9' } }, /not a speaker of this meeting/)
+  await refused({ index: 2, text: 'Something else.', to: { label: 'Speaker 1' } }, /transcript changed/)
+  await refused({ index: 40, to: 'echo' }, /not in this transcript/)
+  await refused({ index: 2, text: 'Nothing from me, Sam.', to: { name: 'Speaker 2' } }, /is a label/)
+  // Read and write guests never fix a line (every panel action is the owner's).
+  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Nothing from me, Sam.', to: { label: 'Speaker 1' } }, 'web:2', 'write')
+  assert.equal(f.json('names.json').lines[2], undefined)
+  // Undo puts the line back; moving a line to its own label is an undo too.
+  await f.panel({ type: 'fixLine', name: A, index: 0, text: 'Morning.', to: null })
+  assert.match(f.read('transcript.md'), /\*\*Me:\*\* Morning\./)
+  await f.panel({ type: 'fixLine', name: A, index: 3, text: 'Okay.', to: { label: 'Speaker 1' } })
+  assert.deepEqual(f.json('names.json').lines || {}, {})
+  assert.doesNotMatch(f.read('transcript.md'), /Corrected by hand/)
+  assert.ok(!fs.existsSync(f.voicesFile), 'a line fix keeps no voice')
+})
+
+test('a moved line leaves its label\'s sample; a fix lasts through a confirmation and is reset by a new pass', async () => {
+  const f = setup()
+  // Speaker 4's measured line moved to Ruth: confirming Speaker 4 then has no voice of its own to keep.
+  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Nothing from me, Sam.', to: { name: 'Ruth' } })
+  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
+  assert.match(f.read('transcript.md'), /\*\*Ruth:\*\* Nothing from me, Sam\./, 'the fix wins over the confirmed name')
+  const v = fs.existsSync(f.voicesFile) ? f.json('voices.json', f.meetings) : { people: [] }
+  assert.deepEqual(v.people.filter((p) => p.name === 'Lena'), [])
+  // A new final pass may renumber the lines: its fixes start again, like its names.
+  require('../lib/naming').afterPass(f.dir, { voicesFile: f.voicesFile })
+  assert.deepEqual(f.json('names.json').lines, undefined)
+  assert.match(f.read('transcript.md'), /\*\*Speaker 4:\*\* Nothing from me, Sam\./)
+})

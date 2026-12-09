@@ -36,6 +36,17 @@
       #viewer { flex: 1; overflow: auto; margin: 0; padding: var(--cc-space-2) var(--cc-space-3); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--cc-text-m) / 1.5 var(--cc-font-ui); user-select: text; }
       #speakers { flex: none; max-height: 45%; overflow: auto; border-bottom: 1px solid var(--cc-border); }
       .acts input { height: 22px; font-size: var(--cc-text-s); }
+      .acts select { height: 22px; font-size: var(--cc-text-s); }
+      #viewer.fixable { white-space: normal; }
+      #viewer.fixable .head { white-space: pre-wrap; color: var(--cc-fg-muted); font-size: var(--cc-text-s); margin-bottom: var(--cc-space-2); }
+      #viewer.fixable p { margin: 0 0 var(--cc-space-1); white-space: pre-wrap; }
+      #viewer.fixable p.gone { color: var(--cc-fg-subtle); text-decoration: line-through; }
+      #viewer.fixable p.gone .small { display: inline-block; text-decoration: none; }
+      #viewer.fixable .t { color: var(--cc-fg-subtle); font-variant-numeric: tabular-nums; margin-right: 4px; }
+      #viewer.fixable .s { color: var(--cc-accent); margin-right: 4px; }
+      #viewer.fixable .s.me { color: var(--cc-status-waiting); }
+      #viewer.fixable .fix { height: 18px; min-width: 22px; padding: 0 4px; margin-left: 4px; font-size: var(--cc-text-s); opacity: .5; }
+      #viewer.fixable p:hover .fix, #viewer.fixable .fix:focus-visible { opacity: 1; }
       #notice:empty { display: none; }
       #notice { margin: var(--cc-space-2) var(--cc-space-3) 0; }
       .ok-line { font-size: var(--cc-text-s); color: var(--cc-fg-muted); }

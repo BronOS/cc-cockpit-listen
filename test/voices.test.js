@@ -259,7 +259,7 @@ test('malformed files never throw: a bad transcript is unusable, a stale speaker
   const n = V.parseNames(JSON.stringify({ suggested: [{ label: 'Speaker 1', name: 'Sam', quote: 'q', time: 3 }, { label: 'Speaker 9', name: 'X', time: 1 }, { label: 'Speaker 1', name: 'Me', time: 1 }], confirmed: { 'Speaker 1': 'Sam', 'Speaker 2': null, 'Speaker 3': 'Speaker 4', Me: 'X' } }), ['Speaker 1', 'Speaker 2', 'Speaker 3'])
   assert.deepEqual(n.suggested.map((s) => s.name), ['Sam'])
   assert.deepEqual(n.confirmed, { 'Speaker 1': 'Sam', 'Speaker 2': null })
-  assert.deepEqual(V.parseNames('[]'), { suggested: [], confirmed: {}, applied: null })
+  assert.deepEqual(V.parseNames('[]'), { suggested: [], confirmed: {}, applied: null, lines: {} })
 })
 
 test('samples: a meeting\'s label gives one sample, taken back from whoever had it; newest 10 per person', () => {

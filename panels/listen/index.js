@@ -12,7 +12,7 @@
   'use strict'
   const L = globalThis.ListenLogic
   const $ = (id) => document.getElementById(id)
-  const page = { st: null, guest: false, lines: [], meetings: [], viewing: null, stick: true, mode: null, topKey: null, listJson: null, renaming: null }
+  const page = { st: null, guest: false, lines: [], meetings: [], viewing: null, stick: true, mode: null, topKey: null, listJson: null, renaming: null, fixing: null }
   const MAX_LINES = 1000
 
   function el(tag, attrs, ...children) {
@@ -265,7 +265,52 @@
     if (v.loading) return main.appendChild(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner' })))
     if (v.truncated) main.appendChild(el('div', { class: 'small', style: 'padding: 0 var(--cc-space-3)', text: 'Only the beginning is shown here; the whole file is in the meeting\'s folder.' }))
     if (v.kind === 'transcript' && v.speakers && v.speakers.labels && v.speakers.labels.length) main.appendChild(speakersBox(v))
+    if (v.kind === 'transcript' && v.speakers && Array.isArray(v.speakers.lines) && v.speakers.lines.length) return main.appendChild(linesView(v))
     main.appendChild(el('pre', { id: 'viewer', text: v.text || '(empty)' }))
+  }
+
+  // ---- the transcript's lines, each one fixable: Not me (the call's echo), This was…, Undo ----
+
+  function linesView(v) {
+    const box = el('div', { id: 'viewer', class: 'fixable' })
+    const head = L.headerText(v.text)
+    if (head) box.appendChild(el('div', { class: 'head', text: head }))
+    for (const l of v.speakers.lines) {
+      const me = l.label === 'Me'
+      const row = el(
+        'p',
+        { class: l.fix === 'echo' ? 'gone' : null },
+        el('span', { class: 't', text: L.stamp(l.start) }),
+        el('span', { class: 's' + (me ? ' me' : ''), text: l.speaker + ':' }),
+        l.text,
+        l.fix === 'echo' ? el('span', { class: 'small', text: ' (removed: the call\'s echo)' }) : l.fix === 'moved' ? el('span', { class: 'small', text: ' (moved by you)' }) : null,
+        l.label ? el('button', { type: 'button', class: 'cc-ghost fix', title: 'Fix this line', 'aria-label': 'Fix the line at ' + L.stamp(l.start), on: { click: () => ((page.fixing = page.fixing === l.i ? null : l.i), rebuild()) } }, '⋯') : null
+      )
+      box.appendChild(row)
+      if (page.fixing === l.i) box.appendChild(fixActs(v, l))
+    }
+    return box
+  }
+
+  function fixActs(v, l) {
+    const fix = (to) => send({ type: 'fixLine', name: v.name, index: l.i, text: l.text, to })
+    const acts = []
+    if (l.fix) acts.push(button('Undo', () => fix(null), 'cc-ghost', l.fix === 'echo' ? 'Put this line back' : 'Give this line back to ' + l.label))
+    if (l.label === 'Me') {
+      if (!l.fix) acts.push(button('Not me: the call\'s echo', () => fix('echo'), 'cc-ghost', 'The microphone heard the speakers: these words are already in the transcript under the person who said them. Removes the line (Undo puts it back).'))
+    } else {
+      const choices = L.moveChoices(v.speakers, l)
+      if (choices.length) {
+        const sel = el('select', { 'aria-label': 'Who said this line' }, el('option', { value: '', text: 'This was…' }), choices.map((c) => el('option', { value: c.value, text: c.text })))
+        sel.addEventListener('change', () => {
+          const c = choices.find((x) => x.value === sel.value)
+          if (c) fix(c.to)
+        })
+        acts.push(sel)
+      }
+    }
+    acts.push(button('Cancel', () => ((page.fixing = null), rebuild()), 'cc-ghost'))
+    return el('div', { class: 'acts' }, acts)
   }
 
   // ---- the speakers of the transcript: names, proposals, Confirm / Rename / Forget this name ----
@@ -316,6 +361,7 @@
 
   function send(m) {
     page.renaming = null
+    page.fixing = null
     post(m)
   }
 
@@ -356,6 +402,7 @@
       page.viewing = { name: m.name, date: String(m.date || m.name), kind: m.kind === 'draft' ? 'draft' : 'transcript', text: String(m.text || ''), truncated: !!m.truncated, speakers: m.speakers && typeof m.speakers === 'object' ? m.speakers : null }
       if (same) return rebuild() // a rename or new proposals: the same meeting again
       page.renaming = null
+      page.fixing = null
       page.mode = null
       return render()
     }
