@@ -222,6 +222,16 @@ test('fixtures: known voices match the standard meeting\'s speakers', { timeout:
   const bare = V.match({ lines, prints: sp.prints, people: [], confirmed: {}, fixes: {}, me: sp.me })
   assert.deepEqual(bare.lines.map((x, i) => (x && x.hidden ? i : -1)).filter((i) => i >= 0), [echo])
 
+  // The window's own view of it: the names are applied (as after a recording), the "?" and the echo are flagged.
+  const N = require('../lib/naming')
+  const view = N.view(dir, { voicesFile: path.join(folder, 'voices.json'), meeting: path.basename(dir) })
+  const shown = Object.fromEntries(view.labels.map((x) => [x.label, x.name ? `${x.name}/${x.source}` : null]))
+  assert.deepEqual(shown, { 'Speaker 1': null, 'Speaker 2': null, 'Speaker 3': 'Ruth/voice', 'Speaker 4': 'Tomas/voice' })
+  assert.deepEqual(view.lines[doubt].doubt, { why: 'left' })
+  assert.equal(view.lines[doubt].speaker, 'Speaker 4')
+  assert.ok(view.lines[echo].echo)
+  assert.match(fs.readFileSync(path.join(dir, 'transcript.md'), 'utf8'), /^Recognised: .*Ruth/m)
+
   // An existing voices.json is never replaced.
   const again = run([folder, 'draft', '--speech', 'tone', '--known'])
   assert.notEqual(again.code, 0)

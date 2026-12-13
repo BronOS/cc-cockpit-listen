@@ -13,13 +13,15 @@
 //
 // Safety: the folder must be outside this repository (audio must never end up committed). A meeting folder is
 // written only when absent, or replaced with --force when it carries this script's `.listen-fixture` marker; a folder
-// without the marker (a real meeting) is never touched. `--known` writes voices.json only when there is none.
+// without the marker (a real meeting) is never touched. `--known` writes voices.json only when there is none, then
+// names each new meeting's speakers by voice with Listen's own lib/naming.js, as the host does after a recording.
 
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 
 const RATE = 16000
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -501,13 +503,31 @@ function writeKnown(folder) {
   writeJson(file, { model: MODEL, people: [person('Ruth', S3, 'Speaker 2'), person('Tomas', S4, 'Speaker 1')] }, 2)
 }
 
+/**
+ * Names a new meeting's speakers by the known voices with Listen's own code (`afterPass`, what the host runs after a
+ * final pass): names.json's `applied` and the relabelled transcript, so the window shows "Ruth" and "Tomas" as for a
+ * real recording. Its edit lock lives in a temporary home: nothing else knows this new folder yet.
+ */
+function nameByVoice(dir, folder) {
+  if (!fs.existsSync(path.join(dir, 'transcript.json'))) return
+  const N = createRequire(import.meta.url)('../lib/naming.js')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-fixture-home-'))
+  try {
+    const r = N.afterPass(dir, { voicesFile: path.join(folder, 'voices.json'), home })
+    if (!r || r.ok === false) throw new Error(`Listen could not name ${dir}: ${(r && r.message) || 'no answer'}`)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
 // ---------- the command ----------
 
 const USAGE = `usage: node scripts/make-test-meeting.mjs <meetings folder> [variant ...] [--speech say|tone] [--known] [--force]
 variants (default: standard; "all" for every one):
 ${Object.entries(VARIANTS).map(([k, v]) => `  ${k.padEnd(15)} ${v.about}`).join('\n')}
 --speech say   macOS voices, one per person (default); tone: a tone per speaker (fast, any OS)
---known        also write voices.json with Ruth and Tomas known (only when there is none)
+--known        also write voices.json with Ruth and Tomas known (only when there is none) and name the
+               meetings' speakers by those voices, as Listen does after a recording
 --force        replace meeting folders this script made before (never one it did not make)`
 
 function inside(child, parent) {
@@ -557,6 +577,7 @@ function main(argv) {
     const synth = needsSpeech ? speechSource(o.speech) : null
     for (const v of variants) {
       const r = v === 'many' ? writeMany(folder, o) : writeMeeting(folder, v, { synth, force: o.force })
+      if (o.known && v !== 'many') nameByVoice(r.dir, folder)
       const mins = `${Math.floor(r.seconds / 60)}:${pad2(Math.round(r.seconds % 60))}`
       console.log(`${v.padEnd(15)} ${r.dir}  ${mins}, ${r.lines} lines${r.chars ? `, ${r.chars} characters` : ''}`)
     }
