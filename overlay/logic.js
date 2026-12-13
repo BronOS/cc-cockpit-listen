@@ -69,15 +69,23 @@
    * of the query is in its folded words or its shown speaker name; `ranges` index `line.text` (the words as shown,
    * what the adapter's text() holds), empty when the name alone held a word. A topic title with every word is a hit of
    * its own (in a line's text a topic word would hit every line under it). Every line is searched, filtered or not:
-   * search hides nothing. `names`: { [label]: shown name } or null for each line's own `speaker`.
+   * search hides nothing. `names` gives the name each line's row shows: a function (line) -> name, an object keyed by
+   * line index `i`, or null for each line's own `speaker`. Per line, never per label: a label's rows can show different
+   * names (a moved line, a line the matcher left shows its label with "?"), and one name per label took its last row's.
    */
+  /** The name a line's row shows: from `names` (a function or an object by line index) when it gives a string. */
+  function shownName(l, names) {
+    const n = typeof names === 'function' ? names(l) : names && typeof names === 'object' ? names[l.i] : undefined
+    return typeof n === 'string' ? n : l.speaker
+  }
+
   function searchHits(lines, names, topics, query) {
     const words = Fold.queryWords(typeof query === 'string' ? query.slice(0, 200) : '')
     const out = { words, lines: [], topics: [], count: 0 }
     if (!words.length) return out
     for (const l of Array.isArray(lines) ? lines : []) {
       if (!l || typeof l.text !== 'string') continue
-      const speaker = names && typeof names === 'object' && typeof names[l.label] === 'string' ? names[l.label] : l.speaker
+      const speaker = shownName(l, names)
       const ranges = Fold.matchText(l.text, typeof speaker === 'string' ? speaker : '', words)
       if (ranges) out.lines.push({ i: l.i, ranges })
     }
@@ -91,13 +99,13 @@
   /**
    * The speaker filter: the lines of one shown name, the others folded into runs ("· 6 lines ·"). By shown name, not
    * label: two labels confirmed as the same person are one speaker to the reader. Lines are hidden by the page, never
-   * removed (the notes' anchors count every row); `null` shows all.
+   * removed (the notes' anchors count every row); `null` shows all. `names` as for searchHits.
    */
-  function foldFilter(lines, speaker) {
+  function foldFilter(lines, speaker, names) {
     const out = []
     let run = null
     for (const l of Array.isArray(lines) ? lines : []) {
-      if (speaker == null || l.speaker === speaker) {
+      if (speaker == null || shownName(l, names) === speaker) {
         run = null
         out.push({ show: l.i })
       } else if (run) {
