@@ -521,3 +521,29 @@ test('the single-clip measurement script: numbers only, clean synthetic voices a
   assert.deepEqual([m.mean.right, m.mean.wrong, m.every.wrong, m.long.right, m.short.wrong], [30, 0, 0, 1, 0])
   assert.doesNotMatch(JSON.stringify(m), /[A-Za-z]{4,}\s/, 'numbers, not text')
 })
+
+test('samples: at the 200-people cap the person whose newest sample is oldest goes, never one used lately', { timeout: 5000 }, () => {
+  const s = { seconds: 5, voiceprint: of.sam }
+  // 200 people; the first named was used again lately (a newer sample), the sixth was used longest ago.
+  const people = Array.from({ length: 200 }, (_, i) => ({ name: 'Person ' + i, samples: [{ meeting: '2026-11-01_090000', label: 'Speaker 1', seconds: 5, voiceprint: of.sam, at: 100 + i }] }))
+  people[0].samples.unshift({ meeting: '2026-12-04_093015', label: 'Speaker 2', seconds: 5, voiceprint: of.sam, at: 5000 })
+  people[5].samples[0].at = 1
+  const base = { model: 'wespeaker_v2', people }
+  const expect = (v, who) => {
+    assert.equal(v.people.length, 200)
+    const names = v.people.map((p) => p.name)
+    assert.ok(names.includes('Person 0'), 'the first named, used lately, stays')
+    assert.ok(!names.includes('Person 5'), 'the one used longest ago goes')
+    assert.equal(names[names.length - 1], who, 'the new person is kept')
+    // Everyone else keeps their place.
+    assert.deepEqual(names.slice(0, 5), ['Person 0', 'Person 1', 'Person 2', 'Person 3', 'Person 4'])
+  }
+  expect(V.withSample(base, 'Newcomer', s, { meeting: '2026-12-10_100000', label: 'Speaker 3', at: 6000, model: 'wespeaker_v2' }), 'Newcomer')
+  expect(V.withTick(base, 'Ticked', s, { meeting: '2026-12-10_100000', pass: 'a'.repeat(16), label: 'Speaker 3', start: 1, end: 7, at: 6000, model: 'wespeaker_v2' }), 'Ticked')
+  // A sample with no time (written before times were kept) counts as the oldest.
+  const untimed = { model: 'wespeaker_v2', people: people.map((p, i) => (i === 7 ? { ...p, samples: p.samples.map(({ at, ...x }) => x) } : p)) }
+  const v = V.withSample(untimed, 'Newcomer', s, { meeting: '2026-12-10_100000', label: 'Speaker 3', at: 6000, model: 'wespeaker_v2' })
+  assert.deepEqual([v.people.length, v.people.some((p) => p.name === 'Person 7'), v.people.some((p) => p.name === 'Person 5')], [200, false, true])
+  // The person just given a sample never goes, even with no time on it.
+  expect(V.withSample(base, 'Late', s, { meeting: '2026-12-10_100000', label: 'Speaker 3', model: 'wespeaker_v2' }), 'Late')
+})
