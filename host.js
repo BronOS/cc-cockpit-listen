@@ -693,7 +693,12 @@ function createListen(ctx, deps = {}) {
       cancel: (dir) => {
         const p = passes.get(dir)
         if (!p) {
-          if (K.passRunning(home, dir, now())) return { ok: false, reason: 'invalid', message: 'Claude is preparing this meeting in another window: cancel it there.' }
+          if (K.passRunning(home, dir, now())) {
+            // That pass is the other window's to cancel; the automatic run waiting here for it is this one's, and goes.
+            const waited = autoWaiting.delete(dir)
+            const also = waited ? ' The automatic run that waited for it here will not start.' : ''
+            return { ok: false, reason: 'invalid', message: 'Claude is preparing this meeting in another window: cancel it there.' + also }
+          }
           return { ok: false, reason: 'invalid', message: 'Claude is not preparing this meeting.' }
         }
         // Cancel stops what Claude would do for this meeting now: the automatic run waiting for this pass goes too

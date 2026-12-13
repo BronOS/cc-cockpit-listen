@@ -442,3 +442,40 @@ test('the same name confirmed twice (Recognise voices on): the first Undo stands
   assert.equal(f.json('voices.json', f.meetings).people.flatMap((p) => p.samples).length, 0, 'the sample taken back')
   assert.match(f.read('transcript.md'), /\*\*Speaker 4:\*\* Nothing from me/)
 })
+
+for (const recognise of [true, false]) {
+  test(`re-confirming a speaker never hands back another speaker's Undo; a respelling's Undo keeps the old spelling (Recognise voices ${recognise ? 'on' : 'off'})`, async () => {
+    const f = setup({ recognise })
+    await f.ccc(['names', A, '-'], { stdin: JSON.stringify(PROPOSALS) })
+    const lena = await f.name('Speaker 4', 'Lena')
+    assert.ok(lena.undo, lena.text)
+    const again = await f.name('Speaker 4', 'Lena')
+    assert.deepEqual(again.undo, lena.undo, 'the same speaker, the exact same name: its first Undo')
+    const sam = await f.name('Speaker 1', 'Sam')
+    assert.ok(sam.undo && sam.undo.op !== lena.undo.op)
+    const back = await f.name('Speaker 4', 'Lena')
+    assert.equal(back.ok, true, back.text)
+    assert.equal(back.undo, undefined, "nothing changed here, and Sam's Undo is not this one's")
+    // A respelling is a change of its own: its Undo brings the old spelling back, never unnames.
+    const respelt = await f.name('Speaker 4', 'LENA')
+    assert.ok(respelt.undo && respelt.undo.op !== lena.undo.op, respelt.text)
+    const u = (await f.win()).send({ type: 'listen.undo', op: respelt.undo.op })
+    assert.equal(u.ok, true, u.text)
+    assert.equal(f.json('names.json').confirmed['Speaker 4'], 'Lena')
+  })
+}
+
+test("an action that changes nothing answers with no Undo and leaves the last one to its own speaker", async () => {
+  const f = setup({ recognise: false })
+  await f.ccc(['names', A, '-'], { stdin: JSON.stringify(PROPOSALS) })
+  await f.name('Speaker 4', 'Lena')
+  await f.forget('Speaker 4')
+  const sam = await f.name('Speaker 1', 'Sam')
+  assert.ok(sam.undo, sam.text)
+  const again = await f.forget('Speaker 4')
+  assert.equal(again.ok, true, again.text)
+  assert.equal(again.undo, undefined, 'nothing was forgotten this time')
+  const u = (await f.win()).send({ type: 'listen.undo', op: sam.undo.op })
+  assert.equal(u.ok, true, u.text)
+  assert.ok(!f.json('names.json').confirmed['Speaker 1'], "Sam's Undo still undoes Sam")
+})
