@@ -199,6 +199,8 @@
     const doc = opts.doc
     const on = opts.on || {}
     const passNow = typeof opts.pass === 'function' ? opts.pass : () => undefined
+    // The view as it is now: a "Not this speaker…" list stays open across a redraw, so what it opens next reads this.
+    const viewNow = typeof opts.view === 'function' ? opts.view : () => null
     let pop = null
     let menuEl = null
     let current = null
@@ -233,9 +235,11 @@
           close()
           if (c.newName) {
             // From the speaker the line is under now; a line moved to a name with no speaker here is named alone.
-            const own = currentLabel(view, line)
-            if (own) open(view, own, line.i, anchor, { newName: true })
-            else openLine(view, line, anchor)
+            const v = viewNow() || view
+            const ln = ((v && v.lines) || []).find((l) => l.i === line.i) || line
+            const own = currentLabel(v, ln)
+            if (own) open(v, own, ln.i, anchor, { newName: true })
+            else openLine(v, ln, anchor)
           } else on.fix && on.fix({ index: line.i, to: c.to })
           if (after) after()
         }, { role: 'menuitem' }))
