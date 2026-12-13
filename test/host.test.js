@@ -833,3 +833,58 @@ test("host: a log line names an error's code, never its message (a path with a s
   assert.ok(errs.length >= 2, JSON.stringify(logs))
   for (const l of logs) assert.doesNotMatch(l, /smith|My Meetings|permission denied/, l)
 })
+
+test('host: Cancel during an older pass also drops the automatic run waiting for it', async () => {
+  const AN = fakeAnalysis({
+    runs: [(a) => new Promise((r) => a.signal.addEventListener('abort', () => r({ ok: false, canceled: true, message: 'canceled' }))), { ok: true, analysis: {}, dropped: 0 }],
+  })
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 12) }))
+  const f = setup({ processes: procs, deps: { AN } })
+  const name = '2026-12-01_100000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 12)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  ov.connect(OWNER_C1)
+  await settle()
+  await f.panel({ type: 'prepare', name }, 'desktop', 'owner') // the old pass
+  f.ctx.settings.project.autoPrepare = true
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await settle()
+  assert.equal(AN.calls.length, 1, 'the automatic run waits')
+  ov.send({ type: 'listen.cancel', req: 1 }, OWNER_C1)
+  await until(() => !f.h.passes.size)
+  await settle()
+  await ticks(f.h, 2)
+  await settle()
+  assert.equal(AN.calls.length, 1, 'Cancel stops what Claude would do for the meeting now, the waiting run too')
+  assert.equal(lastPrep(ov).state, 'none')
+})
+
+test("host: the window's state says the pass runs in another window (no Cancel there); its own pass does not", async () => {
+  const AN = fakeAnalysis({ runs: [(a) => new Promise((r) => a.signal.addEventListener('abort', () => r({ ok: false, canceled: true, message: 'canceled' })))] })
+  const f = setup({ deps: { AN } })
+  const name = '2026-12-02_090000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 12)
+  const held = K.takePass(f.home, dir)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  ov.connect(OWNER_C1)
+  await settle()
+  assert.deepEqual([lastPrep(ov).state, lastPrep(ov).elsewhere], ['running', true])
+  ov.send({ type: 'listen.cancel', req: 1 }, OWNER_C1)
+  const d = ov.to('c1').filter((m) => m.type === 'listen.done').pop()
+  assert.equal(d.ok, false)
+  assert.match(d.text, /another window/)
+  K.releasePass(held)
+  await ticks(f.h, 1)
+  ov.send({ type: 'listen.prepare', req: 2 }, OWNER_C1)
+  await settle()
+  assert.equal(lastPrep(ov).state, 'running')
+  assert.equal(lastPrep(ov).elsewhere, undefined)
+  ov.send({ type: 'listen.cancel', req: 3 }, OWNER_C1)
+  await until(() => !f.h.passes.size)
+})
