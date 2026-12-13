@@ -43,6 +43,9 @@
   }
 
   /** The search count line. */
+  /** The naming actions: their answers carry an Undo when they changed something. */
+  const NAMING_KINDS = ['name', 'forget', 'fix', 'tick', 'reject']
+
   function countText(query, count, at, hidden) {
     if (!String(query || '').trim()) return ''
     // Every hit is under other speakers: the speaker filter hides them, the query is fine.
@@ -800,7 +803,12 @@
       shownPass = p
       drawAll()
     })
+    // Whether the view changed since the last answer: an answer that changed nothing and brings no Undo leaves the toast
+    // standing (Enter in a box already holding the name, a second "Not ‹name›" that beat the redraw), so a standing Undo
+    // is not taken away by a toast about nothing.
+    let changedSince = false
     session.on('delta', (d) => {
+      if (d.labels || d.clips || d.suggested || d.rejected || d.known || (d.lines && d.lines.length)) changedSince = true
       st = session.state()
       const v = view()
       let redrawn = false
@@ -837,13 +845,16 @@
       // Sound requests are the player's: it reports its own failures, and a clip abandoned for a newer one must not
       // replace an Undo with an error.
       if (d.kind === 'clip' || d.kind === 'play') return
+      const changed = changedSince
+      changedSince = false
       if (!d.ok) {
         // A refused tick leaves the box as the view says (the box unchecks it).
         if (d.kind === 'tick' && box.isOpen() && view()) box.refresh(view(), { playing: player.state().clip })
         return toast(d.text || 'That did not work.', { error: true })
       }
       const warn = d.warn && d.warn.name ? ' · sounds like ' + d.warn.name + (Number.isFinite(d.warn.score) ? ' (' + d.warn.score.toFixed(2) + ')' : '') : ''
-      if (d.text || warn) toast((d.text || '') + warn, d.undo ? { undo: () => session.undo(d.undo.op) } : {})
+      const nothing = NAMING_KINDS.includes(d.kind) && !d.undo && !warn && !changed
+      if ((d.text || warn) && !nothing) toast((d.text || '') + warn, d.undo ? { undo: () => session.undo(d.undo.op) } : {})
       // Confirm applies at once, then opens the box on the speaker's clips to pick samples, placed by the label's row as
       // it is now: the Confirm button clicked left the page when the delta redrew the rail (or closed the narrow menu).
       if (confirm && view()) box.open(session.state().view, confirm.label, null, labelAnchor(confirm.label), { playing: player.state().clip })
