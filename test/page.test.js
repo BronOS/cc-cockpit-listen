@@ -629,6 +629,55 @@ test('page: player, after a burst of taps the sound comes within a second of the
   }
 })
 
+test('page: player, Play at the end of a live recording stays at the end and plays what came since', T_OPTS, () => {
+  const audio = { ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1 }
+  const { ar, p, sess, plays, errors } = playerRig(audio)
+  sess.setState({ meeting: { kind: 'draft' } }) // a live draft: still being recorded
+  sess.auto = true
+  p.play(25)
+  ar.advanceTo(10)
+  assert.equal(p.state().play, 'paused')
+  assert.ok(Math.abs(p.position() - 30) < 0.1)
+  // Nothing new yet: Play asks at the end, finds nothing, and stays there.
+  const before = plays().length
+  p.play()
+  ar.advanceTo(11)
+  assert.deepEqual(plays().slice(before).map((a) => a.index), [3], 'asked from the end, never from 0:00')
+  assert.equal(p.state().play, 'paused')
+  assert.ok(Math.abs(p.position() - 30) < 0.1)
+  assert.equal(errors.length, 0)
+  // 15 s more recorded: Play goes on from where it ended.
+  audio.hostSeconds = 45
+  p.play()
+  ar.advanceTo(12)
+  assert.equal(p.state().play, 'playing')
+  assert.ok(p.position() >= 30 && p.position() < 32, 'from the old end: ' + p.position())
+  ar.advanceTo(40)
+  assert.equal(p.state().play, 'paused')
+  assert.ok(Math.abs(p.position() - 45) < 0.1)
+  // Play again with nothing new, past the length it was opened with: it stays at 45, not back at 30.
+  p.play()
+  ar.advanceTo(41)
+  assert.equal(p.state().play, 'paused')
+  assert.ok(Math.abs(p.position() - 45) < 0.1, 'stays at the end it reached: ' + p.position())
+  // A finished meeting (a transcript) at its end still starts again from 0:00.
+  sess.setState({ meeting: { kind: 'transcript' } })
+  p.play()
+  assert.equal(plays().pop().index, 0)
+})
+
+test('page: player, the length grows with the recording (for the scrubber and the time label)', T_OPTS, () => {
+  const { ar, p, sess } = playerRig({ ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1, hostSeconds: 55 })
+  const seen = []
+  p.on('length', (x) => seen.push(x))
+  assert.equal(p.length(), 30, 'the length it was opened with')
+  sess.auto = true
+  p.play(25)
+  ar.advanceTo(80)
+  assert.equal(p.length(), 55)
+  assert.deepEqual(seen.map((x) => x.seconds), [40, 50, 55], 'once per growth, never for the opened length')
+})
+
 test('page: player, a play with nothing left to schedule ends paused, not loading', T_OPTS, () => {
   // A grown recording (55 s, opened at 30) played to its end, then played from 52 while the host answers 'range'
   // for that part: nothing of this play was scheduled, so it ends at once instead of waiting in 'loading'.
