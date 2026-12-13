@@ -9,7 +9,7 @@
 ;(function () {
   const MIN_SAMPLE_S = 5 // a clip shorter than this names too few later lines to be worth a sample
   const MAX_TICKS = 3 // samples per person per meeting
-  const SHOWN_CLIPS = 8
+  const SHOWN_CLIPS = 8 // and every ticked clip past them, so a tick can always be taken back
 
   const mmss = (s) => {
     const t = Math.max(0, Math.floor(Number(s) || 0))
@@ -38,6 +38,31 @@
     return 'Not named'
   }
 
+  /**
+   * The label a line is under now: 'Me' for a Me line or one kept as the person's, the label a moved line went to
+   * (found by the name it shows now), else its own; null for a line moved to a name with no label in this meeting.
+   */
+  function currentLabel(view, line) {
+    if (!line) return null
+    if (line.label === 'Me' || line.fix === 'me') return 'Me'
+    if (line.fix !== 'moved') return line.label || null
+    const rows = (view && view.labels) || []
+    const to = rows.find((l) => l.label === line.speaker) || rows.find((l) => l.name && line.speaker && l.name.toLowerCase() === line.speaker.toLowerCase())
+    return to ? to.label : null
+  }
+
+  /** The samples picked for the person a label names, over every label with that name (two labels, one person). */
+  function pickedFor(view, label) {
+    const l = labelRow(view, label)
+    const key = l && l.name ? l.name.toLowerCase() : null
+    let n = 0
+    for (const row of (view && view.labels) || []) {
+      if (row.label !== label && !(key && row.name && row.name.toLowerCase() === key)) continue
+      n += ((view.clips && view.clips[row.label]) || []).filter((c) => c.ticked).length
+    }
+    return n
+  }
+
   /** The clips' head line: why there are no ticks, or how many are picked. */
   function clipsHead(view, label) {
     if (!view.audio) return 'No audio: clips cannot be played.'
@@ -46,7 +71,7 @@
     const l = labelRow(view, label)
     // A suggestion is not a name: say it once here rather than beside every clip.
     if (!l || !l.name) return 'Clips, longest first. Name this speaker to pick clean ones as voice samples.'
-    const picked = ((view.clips && view.clips[label]) || []).filter((c) => c.ticked).length
+    const picked = pickedFor(view, label)
     return 'Clips, longest first. Tick up to ' + MAX_TICKS + ' clean ones as ' + (l && l.name ? l.name + '\'s' : 'this voice\'s') + ' samples · ' + picked + ' of ' + MAX_TICKS + ' picked' + (picked ? '' : ' (none ticked: the whole speaker is used)')
   }
 
@@ -58,11 +83,11 @@
   function tickState(view, label, clip) {
     if (!view.audio || !view.recognise || !view.measured) return { show: false }
     if (clip.ticked) return { show: true, can: true }
-    if (!(clip.end - clip.start >= MIN_SAMPLE_S)) return { show: true, can: false, short: true, why: Math.round(clip.end - clip.start) + ' s · too short', title: 'Under 5 s: too short to be a clean sample. Play it, or move it to the right speaker.' }
+    if (!(clip.end - clip.start >= MIN_SAMPLE_S)) return { show: true, can: false, short: true, why: Math.floor(clip.end - clip.start) + ' s · too short', title: 'Under 5 s: too short to be a clean sample. Play it, or move it to the right speaker.' }
     if (clip.measured === false) return { show: true, can: false, why: 'no voiceprint', title: 'This line has no voiceprint.' }
     const l = labelRow(view, label)
     if (!l || !l.name) return { show: true, can: false, why: 'Name this speaker first', title: 'A sample belongs to a person: name this speaker first.' }
-    const picked = ((view.clips && view.clips[label]) || []).filter((c) => c.ticked).length
+    const picked = pickedFor(view, label)
     if (picked >= MAX_TICKS) return { show: true, can: false, title: 'Untick one to pick another' }
     return { show: true, can: true }
   }
@@ -73,7 +98,7 @@
    * what session.fix takes.
    */
   function reassignChoices(view, line) {
-    const own = line.label
+    const own = currentLabel(view, line) || line.label
     const out = []
     if (own !== 'Me' && line.fix !== 'me') out.push({ label: 'Me', to: 'me' })
     const onLabels = new Set()
@@ -93,7 +118,8 @@
   /** The clips listed: the host's (longest first, at most 8), with each line's first words. */
   function clipRows(view, label) {
     const byI = new Map(((view && view.lines) || []).map((l) => [l.i, l]))
-    return ((view.clips && view.clips[label]) || []).slice(0, SHOWN_CLIPS).map((c) => Object.assign({}, c, { text: (byI.get(c.i) || {}).text || '' }))
+    const all = (view.clips && view.clips[label]) || []
+    return all.filter((c, k) => k < SHOWN_CLIPS || c.ticked).map((c) => Object.assign({}, c, { text: (byI.get(c.i) || {}).text || '' }))
   }
 
   // ---------- the DOM ----------
@@ -158,7 +184,7 @@
         }
         m.appendChild(btn(doc, c.label, '', () => {
           close()
-          if (c.newName) open(view, line.label, line.i, anchor, { newName: true })
+          if (c.newName) open(view, currentLabel(view, line) || line.label, line.i, anchor, { newName: true })
           else on.fix && on.fix({ index: line.i, to: c.to })
           if (after) after()
         }, { role: 'menuitem' }))
@@ -175,7 +201,7 @@
         on.toast && on.toast('“Me” is your microphone. A wrong line: its ⋯ › Not me: the call\'s echo')
         return null
       }
-      current = { label, lineIndex }
+      current = { label, lineIndex, anchor, o: x, typed: typeof x.value === 'string' ? x.value : null }
       const l = labelRow(view, label)
       const shown = shownName(view, label)
       const sug = suggestionOf(view, label)
@@ -185,7 +211,10 @@
       box.appendChild(el(doc, 'div', { class: 'src' }, sourceText(view, label)))
       const listId = 'known-names'
       const input = el(doc, 'input', { type: 'text', list: listId, placeholder: 'Name, e.g. Tomas', 'aria-label': 'Name', maxlength: '80' })
-      input.value = x.newName ? '' : l && l.name ? l.name : sug ? sug.name : ''
+      input.value = typeof x.value === 'string' ? x.value : x.newName ? '' : l && l.name ? l.name : sug ? sug.name : ''
+      input.addEventListener('input', () => {
+        if (current) current.typed = input.value
+      })
       const known = el(doc, 'datalist', { id: listId }, ...((view && view.known) || []).map((n) => el(doc, 'option', { value: n })))
       box.appendChild(el(doc, 'div', { class: 'nm' }, input, known))
       const err = el(doc, 'p', { class: 'cc-error-line', role: 'alert', hidden: true })
@@ -248,8 +277,21 @@
         btn(doc, 'Close', 'cc-ghost', close)))
       pop = box
       place(doc, box, anchor)
-      if (!input.value || x.newName) input.focus()
+      if (!x.refresh && (!input.value || x.newName)) input.focus()
       return box
+    }
+
+    /**
+     * The view changed (a name held, a tick landed or was refused, another window named someone): the open box is drawn
+     * again from it, at the same speaker and place, keeping what the person typed.
+     */
+    function refresh(view) {
+      if (!pop || !current) return null
+      const c = current
+      const o = Object.assign({}, c.o, { refresh: true })
+      if (typeof c.typed === 'string') o.value = c.typed
+      else delete o.value
+      return open(view, c.label, c.lineIndex, c.anchor, o)
     }
 
     /** The clip playing changed (the player's clip): mark its row. */
@@ -266,10 +308,10 @@
       walk(pop)
     }
 
-    return { open, menu, close, playing, isOpen: () => !!pop || !!menuEl, current: () => current }
+    return { open, menu, close, refresh, playing, isOpen: () => !!pop || !!menuEl, current: () => current }
   }
 
-  const api = { MIN_SAMPLE_S, MAX_TICKS, shownName, sourceText, clipsHead, tickState, reassignChoices, clipRows, create }
+  const api = { MIN_SAMPLE_S, MAX_TICKS, shownName, currentLabel, pickedFor, sourceText, clipsHead, tickState, reassignChoices, clipRows, create }
   if (typeof module === 'object' && module.exports) module.exports = api
   else globalThis.ListenBox = api
 })()
