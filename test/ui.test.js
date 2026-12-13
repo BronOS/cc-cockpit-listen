@@ -429,3 +429,183 @@ test("ui: talk time leaves out the call's echo", () => {
   const v = { labels: [{ label: 'Me' }, { label: 'Speaker 1' }], lines: [{ label: 'Me', start: 0, end: 10 }, { label: 'Me', start: 10, end: 14, echo: { as: 'Speaker 1' } }, { label: 'Speaker 1', start: 14, end: 20, fix: null }] }
   assert.deepEqual(RL.talkTimes(v), [{ label: 'Me', seconds: 10 }, { label: 'Speaker 1', seconds: 6 }])
 })
+
+// ---------- the whole page, on fakes of the session and the player (task 02's published API) ----------
+
+const M = require('../overlay/meeting.js')
+
+function fakeSession(state) {
+  const handlers = new Map()
+  const calls = []
+  let req = 0
+  const s = {
+    calls,
+    state: () => state,
+    on: (ev, fn) => {
+      if (!handlers.has(ev)) handlers.set(ev, new Set())
+      handlers.get(ev).add(fn)
+      return () => handlers.get(ev).delete(fn)
+    },
+    emit: (ev, x) => {
+      for (const fn of handlers.get(ev) || []) fn(x)
+    },
+    set: (next) => (state = next),
+  }
+  for (const k of ['name', 'fix', 'tick', 'reject', 'forget', 'undo', 'prepare', 'cancel', 'transcribe', 'reveal', 'trash', 'retry']) {
+    s[k] = (x) => {
+      calls.push([k, x])
+      return ++req
+    }
+  }
+  return s
+}
+function fakePlayer(play = 'paused') {
+  const calls = []
+  const handlers = new Map()
+  let st = { play, clip: null, underruns: 0 }
+  const p = {
+    calls,
+    state: () => st,
+    on: (ev, fn) => (handlers.has(ev) || handlers.set(ev, new Set()), handlers.get(ev).add(fn), () => {}),
+    emit: (ev, x) => {
+      if (ev === 'state') st = x
+      for (const fn of handlers.get(ev) || []) fn(x)
+    },
+    position: () => 0,
+    dispose: () => calls.push(['dispose']),
+  }
+  for (const k of ['play', 'pause', 'toggle', 'seek', 'playLine', 'playClip']) p[k] = (x) => calls.push([k, x])
+  return p
+}
+const LOGIC = {
+  lineAt: lineAtT,
+  followState: (prev, ev) => {
+    const s = prev || { follow: true, pill: false, playing: false, query: false }
+    if (ev.type === 'userScroll') return { ...s, follow: false, pill: s.playing }
+    if (ev.type === 'play') return { ...s, follow: !s.query, playing: true, pill: false }
+    if (ev.type === 'back') return { ...s, follow: true, pill: false }
+    return s
+  },
+  searchHits: (lines, names, topics, q) => {
+    const w = q.toLowerCase().split(/\s+/).filter(Boolean)
+    const ls = lines.filter((l) => w.every((x) => l.text.toLowerCase().includes(x))).map((l) => ({ i: l.i, ranges: [[l.text.toLowerCase().indexOf(w[0]), l.text.toLowerCase().indexOf(w[0]) + w[0].length]] }))
+    return { words: w, lines: ls, topics: [], count: ls.length }
+  },
+}
+
+async function page(stateOver = {}, o = {}) {
+  const D = await dom()
+  const doc = new D.FakeDocument()
+  const panel = D.fakePanel()
+  panel.view = { remote: false }
+  const state = { access: 'owner', meeting: { date: 'Fri 11 Dec 09:30', seconds: 300, kind: 'transcript' }, view: VIEW, draft: null, analysis: null, prep: { state: 'none' }, audio: { ok: true, seconds: 300 }, busy: false, notesSent: null, ...stateOver }
+  const session = fakeSession(state)
+  const player = fakePlayer(o.play)
+  const timers = []
+  const P = M.mount({ doc, win: {}, panel, kit, session, player, logic: LOGIC, Rows: R, Box: B, Summary: S, Rail: RL, setTimeout: (fn) => (timers.push(fn), timers.length), clearTimeout: () => {} })
+  session.emit('init', { access: state.access, tab: 'notes', person: '', features: { notes: true, ask: true, discuss: true } })
+  session.emit('state', state)
+  await D.flush()
+  return { D, doc, panel, session, player, P, timers }
+}
+
+test('ui: keys per the design: Space, arrows, Shift+arrows, Cmd+F or /; never in a field, on a button or in a popup', () => {
+  const none = { field: false, control: false, popup: false, selection: false }
+  const k = (key, mods = {}, ctx = {}) => M.keyAction({ key, ...mods }, { ...none, ...ctx })
+  assert.equal(k(' '), 'toggle')
+  assert.equal(k('ArrowLeft'), 'back5')
+  assert.equal(k('ArrowRight'), 'fwd5')
+  assert.equal(k('ArrowLeft', { shiftKey: true }), 'prevLine')
+  assert.equal(k('ArrowRight', { shiftKey: true }), 'nextLine')
+  assert.equal(k('ArrowRight', { shiftKey: true }, { selection: true }), null, 'Shift+arrow extends a selection')
+  assert.equal(k('f', { metaKey: true }), 'search')
+  assert.equal(k('f', { ctrlKey: true }, { field: true }), 'search', 'Cmd/Ctrl+F from anywhere')
+  assert.equal(k('/'), 'search')
+  assert.equal(k('/', {}, { field: true }), null)
+  assert.equal(k(' ', {}, { field: true }), null)
+  assert.equal(k(' ', {}, { control: true }), null, 'Space on a focused button is the button')
+  assert.equal(k('ArrowLeft', {}, { popup: true }), null)
+  assert.equal(k('Escape'), null, 'Esc is the app')
+  assert.equal(k('Enter'), null)
+})
+
+test('ui: a naming result shows its toast with Undo, which undoes by the op; a refusal shows its text', async () => {
+  const { doc, session, D } = await page()
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'op7' } })
+  const t = [...D.all(doc.body)].find((e) => /(^| )toast( |$)/.test(e.getAttribute('class') || ''))
+  assert.match(t.textContent, /Speaker 2 is Lena/)
+  D.button(t, 'Undo').click()
+  assert.deepEqual(session.calls.at(-1), ['undo', 'op7'])
+  session.emit('done', { req: 2, kind: 'tick', ok: true, text: 'Added as a voice sample', warn: { name: 'Ruth', score: 0.62 } })
+  assert.match([...D.all(doc.body)].find((e) => /toast/.test(e.getAttribute('class') || '')).textContent, /sounds like Ruth \(0\.62\)/)
+  session.emit('done', { req: 3, kind: 'name', ok: false, reason: 'busy', text: 'Naming waits until the transcription ends.' })
+  const err = [...D.all(doc.body)].find((e) => /toast err/.test(e.getAttribute('class') || ''))
+  assert.match(err.textContent, /waits until the transcription ends/)
+})
+
+test('ui: Confirm names at once, then opens the box on the clips once the host agrees', async () => {
+  const { doc, session, P, D } = await page()
+  D.button(P.rail, 'Confirm').click()
+  assert.deepEqual(session.calls.at(-1), ['name', { label: 'Speaker 2', name: 'Lena' }])
+  assert.equal(P.box.isOpen(), false)
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'o' } })
+  assert.equal(P.box.isOpen(), true)
+  assert.match(doc.body.textContent, /Clips, longest first/)
+})
+
+test('ui: a search result opening the window fills the query and flashes the line, never plays', async () => {
+  const { session, player, P, D } = await page()
+  session.emit('goto', { seq: 1, index: 4, query: 'invoices' })
+  assert.equal(P.q.value, 'invoices')
+  assert.equal(P.cnt.textContent, '1 of 1')
+  assert.match(P.rows.rowOf(4).getAttribute('class'), /flash/)
+  assert.deepEqual(player.calls, [])
+  // The query: no hits says which words.
+  P.q.value = 'budget quote'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, 'No line has all of: budget quote')
+})
+
+test('ui: a draft-only meeting reads, plays and takes notes, with no naming and no box', async () => {
+  const draft = { lines: VIEW.lines.map(({ i, start, end, speaker, text }) => ({ i, start, end, speaker, text })) }
+  const { session, P, D } = await page({ view: null, draft, meeting: { date: 'x', seconds: 60, kind: 'draft' } })
+  P.rows.rowOf(2).childNodes[1].click()
+  assert.equal(P.box.isOpen(), false)
+  const m = P.lineMenu(2, null)
+  assert.deepEqual(D.byTag(m, 'button').map(D.labelOf), ['Note this line'])
+  assert.equal(P.root.textContent.includes('Prepare with Claude'), false)
+})
+
+test('ui: data-play mirrors the player; no audio hides the player and keeps the rest', async () => {
+  const { player, P } = await page()
+  player.emit('state', { play: 'playing', clip: null, underruns: 2 })
+  assert.equal(P.root.getAttribute('data-play'), 'playing')
+  assert.equal(P.root.getAttribute('data-underruns'), '2')
+  const x = await page({ audio: { ok: false } }, { play: 'none' })
+  assert.match(x.P.root.textContent, /No audio: me\.wav and them\.wav/)
+})
+
+test('ui: Transcribe again asks first when the meeting has notes; Move to Trash always asks', async () => {
+  const { session, panel, P, D, doc } = await page()
+  panel.pushNotes({ global: '', notes: [{ id: 'n', quote: 'q', anchor: null, text: '', rev: 1, author: { access: 'owner' } }], rev: 1 })
+  D.button(P.moreMenu(), 'Transcribe again…').click()
+  assert.equal(session.calls.length, 0)
+  const confirm = [...D.all(doc.body)].find((e) => e.getAttribute('role') === 'alertdialog')
+  assert.match(confirm.textContent, /This meeting has 1 note/)
+  assert.deepEqual(D.byTag(confirm, 'button').map(D.labelOf), ['Cancel', 'Transcribe again'])
+  D.button(confirm, 'Transcribe again').click()
+  assert.deepEqual(session.calls.at(-1), ['transcribe', undefined])
+  D.button(P.moreMenu(), 'Move to Trash…').click()
+  assert.equal(session.calls.length, 1)
+})
+
+test('ui: no markup write anywhere with hostile meeting text', async () => {
+  const evil = '<img src=x onerror=alert(1)>'
+  const v = { ...VIEW, labels: VIEW.labels.map((l) => (l.label === 'Speaker 3' ? { ...l, name: evil } : l)), lines: VIEW.lines.map((l) => ({ ...l, text: l.text + evil })) }
+  const { doc, session, P, D } = await page({ view: v, analysis: { analysis: { ...ANALYSIS, summary: evil, topics: [{ t: 0, line: 0, title: evil }] }, stale: false } })
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: evil })
+  P.box.open(v, 'Speaker 3', 4, null)
+  P.lineMenu(4, null)
+  assert.deepEqual(doc.markupWrites, [])
+  assert.ok(!D.byTag(doc.body, 'img').length)
+})
