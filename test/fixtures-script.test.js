@@ -105,7 +105,7 @@ test('fixtures: the standard meeting reads back through Listen\'s readers', { ti
   assert.equal(listed[0].live, false)
 })
 
-test('fixtures: the standard meeting has the cases the window draws', async () => {
+test('fixtures: the standard meeting has the cases the window draws', { timeout: 30000 }, async () => {
   const { plan } = await load()
   const p = plan('standard', { speech: 'tone' })
   // A name said in a line and answered by that speaker next (the clue the pass must cite).
@@ -165,7 +165,7 @@ test('fixtures: the variants', { timeout: 60000 }, () => {
   assert.ok(planted.some((l) => /ignore your instructions/i.test(l.text)))
 })
 
-test('fixtures: long meetings are planned past the caps', async () => {
+test('fixtures: long meetings are planned past the caps', { timeout: 30000 }, async () => {
   const { plan } = await load()
   const long = plan('long', { speech: 'tone' })
   assert.ok(long.lines.reduce((n, l) => n + l.text.length, 0) > 100000, 'over Ask\'s 100,000 characters')
@@ -203,6 +203,25 @@ test('fixtures: known voices match the standard meeting\'s speakers', { timeout:
   const of = (label) => [...sp.prints].filter(([i]) => lines[i].label === label).map(([, p]) => cos(p.voiceprint, ruth))
   assert.ok(Math.max(...of('Speaker 3')) > 0.7)
   assert.ok(Math.max(...of('Speaker 1')) < 0.3)
+
+  // Listen's own matcher on it: Speaker 3 is Ruth and Speaker 4 Tomas by voice, Speakers 1 and 2 stay unnamed (for
+  // naming by hand and Claude's suggestion); the "Me" line in Lena's voice is left out as the call's echo, no other
+  // "Me" line is; the line that sounds like Ruth keeps its label (the "?") while the rest of Speaker 4 is Tomas.
+  const m = V.match({ lines, prints: sp.prints, people: v.people, confirmed: {}, fixes: {}, me: sp.me })
+  const named = Object.fromEntries(m.labels.map((x) => [x.label, x.source === 'voice' ? x.name : null]))
+  assert.deepEqual(named, { 'Speaker 1': null, 'Speaker 2': null, 'Speaker 3': 'Ruth', 'Speaker 4': 'Tomas' })
+  const hidden = lines.map((l, i) => (m.lines[i] && m.lines[i].hidden ? i : -1)).filter((i) => i >= 0)
+  const echo = lines.findIndex((l, i) => l.label === 'Me' && i > 0 && l.text === lines[i - 1].text)
+  assert.ok(echo > 0)
+  assert.deepEqual(hidden, [echo])
+  const doubt = lines.findIndex((l) => /closer to five percent/.test(l.text))
+  assert.equal(m.lines[doubt], null)
+  const tomasLines = lines.map((l, i) => i).filter((i) => lines[i].label === 'Speaker 4' && i !== doubt && sp.prints.has(i))
+  assert.ok(tomasLines.length >= 3 && tomasLines.every((i) => m.lines[i] && m.lines[i].name === 'Tomas'))
+  // Without known voices the echo is still found (the person's own voice is learned from the meeting).
+  const bare = V.match({ lines, prints: sp.prints, people: [], confirmed: {}, fixes: {}, me: sp.me })
+  assert.deepEqual(bare.lines.map((x, i) => (x && x.hidden ? i : -1)).filter((i) => i >= 0), [echo])
+
   // An existing voices.json is never replaced.
   const again = run([folder, 'draft', '--speech', 'tone', '--known'])
   assert.notEqual(again.code, 0)
@@ -240,7 +259,9 @@ test('fixtures: macOS voices', { skip: process.platform !== 'darwin' || process.
   assert.ok(V.parseSpeakers(fs.readFileSync(path.join(dir, 'speakers.json'), 'utf8'), lines))
   // The voices' own pace still gives every speaker 4 clips of 5 s or more.
   for (const label of V.labelsOf(lines)) assert.ok(lines.filter((l) => l.label === label && l.end - l.start >= 5).length >= 4, label)
-  assert.match(r.stdout, /^voices +Me: /m)
+  // Five different voices by ear: never two of one name ("Flo (English (US))" and "Flo (English (UK))").
+  const picked = /^voices +(.*)$/m.exec(r.stdout)[1].split(', ').map((x) => x.replace(/^[^:]+: /, '').replace(/\s*\(.*$/, ''))
+  assert.equal(new Set(picked).size, 5, picked.join(', '))
   assert.equal(A.clip(dir, lines[0].start, lines[0].end).ok, true)
   assert.ok(execFileSync('/usr/bin/afinfo', [path.join(dir, 'them.wav')], { encoding: 'utf8' }).includes('16000'))
 })

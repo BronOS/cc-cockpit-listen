@@ -54,7 +54,8 @@ const STANDARD = [
   [S3, 'How much higher?'],
   [S1, 'About fifteen percent on the fit-out. The rent itself is the same as in the draft we signed off in October.'],
   [S4, 'The quote includes the cabling we said we would do ourselves, which is a big part of that difference, if I read the line items right.'],
-  // Its voiceprint ranks Ruth's voice first: the host's own "?".
+  // Its voiceprint ranks Ruth's voice first, under the matcher's 0.55: the line loses Tomas's name and keeps its
+  // label, the host's own "?". (At 0.55 or more with the margin the matcher would move it to Ruth instead.)
   [S4, 'If we take that out it is closer to five percent over.', { doubt: S3 }],
   [ME, 'Can you send me the line items? I want to check the cabling part myself before we push back on the landlord.'],
   [S4, 'Sure, I will forward it right after the call, together with the old quote, so you can compare the two side by side.'],
@@ -189,15 +190,19 @@ function pickVoices() {
   }
   const installed = []
   for (const line of listed.split('\n')) {
-    const m = /^(.+?)\s{2,}(\w\w_\w\w)\s/.exec(line)
+    // "Albert              en_US    # ...", "Daniel (English (UK)) en_GB    # ...": a long name has one space only.
+    const m = /^(.+?)\s+([a-z]{2,3}_[A-Za-z0-9]{2,4})\s+#/.exec(line)
     if (m && m[2].startsWith('en_') && !NOVELTY.test(m[1].trim())) installed.push(m[1].trim())
   }
+  // Distinct people by ear: "Flo (English (US))" and "Flo (English (UK))" are one voice, so never both.
+  const base = (v) => v.replace(/\s*\(.*$/, '')
   const taken = new Set()
   const out = {}
   for (const [who, prefs] of Object.entries(VOICE_PREFS)) {
-    const v = prefs.find((p) => installed.includes(p) && !taken.has(p)) || installed.find((p) => !taken.has(p))
+    const free = (p) => installed.includes(p) && !taken.has(base(p))
+    const v = prefs.find(free) || installed.find(free)
     if (!v) throw new Error('Not enough English voices installed for five distinct speakers: use --speech tone.')
-    taken.add(v)
+    taken.add(base(v))
     out[who] = v
   }
   return out
@@ -311,7 +316,7 @@ function plan(variant, { speech = 'tone', synth } = {}) {
       if (row.echoOf || (row.doubt && k >= rows.length)) continue
       push({ label: row.label, text: row.text, ...(k < rows.length && row.doubt ? { doubt: row.doubt } : {}) })
       chars += row.text.length
-      if (variant === '4h' && r() < 0.42 && !done()) {
+      if (variant === '4h' && r() < 0.55 && !done()) {
         const who = people.filter((p) => p !== row.label)[Math.floor(r() * 4)]
         const text = BACKCHANNEL[Math.floor(r() * BACKCHANNEL.length)]
         push({ label: who, text })
@@ -422,7 +427,7 @@ function speakersJson(lines, seed) {
       const voice = l.echoOf || ME
       me.push(sorted({ index, mine: l.echoOf ? 0.05 : round2(0.85 + r() * 0.1), seconds: secs, voiceprint: SPACE.print({ [voice]: 0.8 + r() * 0.1 }) }))
     } else {
-      const cos = l.doubt ? { [l.doubt]: 0.75, [l.label]: 0.35 } : { [l.label]: 0.8 + r() * 0.12 }
+      const cos = l.doubt ? { [l.doubt]: 0.5, [l.label]: 0.4 } : { [l.label]: 0.8 + r() * 0.12 }
       rows.push(sorted({ index, seconds: secs, voiceprint: SPACE.print(cos) }))
     }
   })
