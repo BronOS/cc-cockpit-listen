@@ -457,17 +457,27 @@ test('naming: Forget all waits out a voices lock for a moment instead of answeri
   assert.equal(fs.existsSync(f.voicesFile), false)
 })
 
-test('naming: names.json written for another pass is not applied to this one (the reset after a pass could not run)', { timeout: 5000 }, () => {
+test('naming: names.json written for another pass keeps its confirmed names and drops its proposals', { timeout: 5000 }, () => {
   const f = setup()
   N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  N.suggest(f.dir, [{ label: 'Speaker 3', name: 'Tomas', time: 35 }])
   assert.equal(JSON.parse(f.names()).pass, f.pass, 'names.json carries its pass')
-  // Transcribe again: a new transcript (another pass), and the reset (afterPass) never ran.
+  assert.equal(N.view(f.dir, { voicesFile: f.voicesFile }).suggested.length, 1)
+  // transcript.json edited by hand (or Transcribe again with no reset after it): another pass.
   const t = JSON.parse(fs.readFileSync(path.join(f.dir, 'transcript.json'), 'utf8'))
   t[1].text = 'Ruth here, the quote is late, said again'
   fs.writeFileSync(path.join(f.dir, 'transcript.json'), JSON.stringify(t))
   const v = N.view(f.dir, { voicesFile: f.voicesFile })
   assert.notEqual(v.pass, f.pass)
-  assert.equal(v.labels.find((l) => l.label === 'Speaker 1').source === 'confirmed', false, 'the old pass\'s name is not on the new label')
+  // The person's names stay; the old pass's proposals (quotes of its lines) do not.
+  const s1 = v.labels.find((l) => l.label === 'Speaker 1')
+  assert.deepEqual([s1.name, s1.source], ['Ruth', 'confirmed'])
+  assert.deepEqual(v.suggested, [])
+  // The next naming write keeps them too.
+  assert.equal(N.confirm(f.dir, { ...f.o({ pass: v.pass }), label: 'Speaker 3', name: 'Tomas' }).ok, true)
+  const after = N.view(f.dir, { voicesFile: f.voicesFile })
+  assert.deepEqual(after.labels.filter((l) => l.source === 'confirmed').map((l) => [l.label, l.name]), [['Speaker 1', 'Ruth'], ['Speaker 3', 'Tomas']])
+  assert.equal(JSON.parse(f.names()).pass, v.pass)
   // An unmarked names.json (from before the mark) is still read.
   const g = setup()
   fs.writeFileSync(path.join(g.dir, 'names.json'), JSON.stringify({ suggested: [], confirmed: { 'Speaker 1': 'Ruth' } }))
