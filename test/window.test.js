@@ -66,6 +66,7 @@ function fakeData(o = {}) {
       // The same name again changes nothing: the files' rev stays.
       if (l.name === op.name) return { ok: true, rev: String(rev), sample: false, modelChanged: false }
       l.name = op.name
+      l.source = 'confirmed'
       return ok({ sample: false, modelChanged: false })
     },
     forget: (dir, op) => guard('forget', dir, op) || ((st.labels.find((l) => l.label === op.label).name = null), ok()),

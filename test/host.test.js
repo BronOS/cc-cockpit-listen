@@ -888,3 +888,30 @@ test("host: the window's state says the pass runs in another window (no Cancel t
   ov.send({ type: 'listen.cancel', req: 3 }, OWNER_C1)
   await until(() => !f.h.passes.size)
 })
+
+test("host: Cancel refused for another window's pass still drops this window's automatic run waiting for it", async () => {
+  const AN = fakeAnalysis({ runs: [{ ok: true, analysis: {}, dropped: 0 }] })
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 12) }))
+  const f = setup({ processes: procs, deps: { AN } })
+  const name = '2026-12-01_100000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 12)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  ov.connect(OWNER_C1)
+  await settle()
+  const held = K.takePass(f.home, dir)
+  f.ctx.settings.project.autoPrepare = true
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await settle()
+  ov.send({ type: 'listen.cancel', req: 1 }, OWNER_C1)
+  const d = ov.to('c1').filter((m) => m.type === 'listen.done').pop()
+  assert.equal(d.ok, false)
+  assert.match(d.text, /another window/)
+  K.releasePass(held)
+  await ticks(f.h, 2)
+  await settle()
+  assert.equal(AN.calls.length, 0, 'the run that waited here does not start')
+})
