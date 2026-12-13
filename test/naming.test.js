@@ -442,3 +442,35 @@ test('naming: over the 30-sample cap, Confirm and tick say a sample was not kept
   assert.equal(f.samplesOf('Ruth').length, 30)
   assert.ok(before.length > 0)
 })
+
+test('naming: Forget all waits out a voices lock for a moment instead of answering busy at once', { timeout: 8000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  // Another host's voices lock that goes stale in about 300 ms.
+  const p = K.lockPath(f.home, 'voices', f.folder)
+  fs.mkdirSync(p, { recursive: true })
+  fs.writeFileSync(path.join(p, '0'), JSON.stringify({ id: 'other', pid: 999999, at: 0 }))
+  const t = new Date(Date.now() - K.EDIT_STALE_MS + 300)
+  fs.utimesSync(path.join(p, '0'), t, t)
+  const r = N.forgetAll(f.voicesFile, { home: f.home })
+  assert.equal(r.ok, true)
+  assert.equal(fs.existsSync(f.voicesFile), false)
+})
+
+test('naming: names.json written for another pass is not applied to this one (the reset after a pass could not run)', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  assert.equal(JSON.parse(f.names()).pass, f.pass, 'names.json carries its pass')
+  // Transcribe again: a new transcript (another pass), and the reset (afterPass) never ran.
+  const t = JSON.parse(fs.readFileSync(path.join(f.dir, 'transcript.json'), 'utf8'))
+  t[1].text = 'Ruth here, the quote is late, said again'
+  fs.writeFileSync(path.join(f.dir, 'transcript.json'), JSON.stringify(t))
+  const v = N.view(f.dir, { voicesFile: f.voicesFile })
+  assert.notEqual(v.pass, f.pass)
+  assert.equal(v.labels.find((l) => l.label === 'Speaker 1').source === 'confirmed', false, 'the old pass\'s name is not on the new label')
+  // An unmarked names.json (from before the mark) is still read.
+  const g = setup()
+  fs.writeFileSync(path.join(g.dir, 'names.json'), JSON.stringify({ suggested: [], confirmed: { 'Speaker 1': 'Ruth' } }))
+  N.relabel(g.dir, { voicesFile: g.voicesFile })
+  assert.equal(N.view(g.dir, { voicesFile: g.voicesFile }).labels.find((l) => l.label === 'Speaker 1').name, 'Ruth')
+})
