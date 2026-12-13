@@ -456,7 +456,8 @@ function createListen(ctx, deps = {}) {
   /** Where `claude` runs from: an absolute path on the absolute entries of the login PATH, else 'claude'. */
   function claudeBin() {
     if (typeof deps.claudeBin === 'string') return deps.claudeBin
-    const dirs = String(process.env.PATH || '')
+    // Absolute entries only: a relative one would resolve against whatever folder the host runs in.
+    const dirs = String((typeof deps.pathEnv === 'string' ? deps.pathEnv : process.env.PATH) || '')
       .split(path.delimiter)
       .filter((d) => d && path.isAbsolute(d))
     for (const d of dirs) {

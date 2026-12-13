@@ -197,10 +197,10 @@ test('host: panel no ask', async () => {
   assert.equal(files(), before)
 })
 
-/** A transcribed meeting of `n` lines, 12 s apart (Speaker 1 and Speaker 2 taking turns). */
-function meeting(dir, n, step = 12) {
+/** A transcribed meeting of `n` lines, `step` s apart (Speaker 1 and Speaker 2 taking turns); the last ends at `lastEnd` when given. */
+function meeting(dir, n, step = 12, lastEnd) {
   writeMeeting(dir, {
-    lines: Array.from({ length: n }, (_, i) => ({ speaker: i % 2 ? 'Speaker 2' : 'Speaker 1', start: i * step, end: i * step + step - 1, text: `Line ${i} about the budget.` })),
+    lines: Array.from({ length: n }, (_, i) => ({ speaker: i % 2 ? 'Speaker 2' : 'Speaker 1', start: i * step, end: i === n - 1 && lastEnd != null ? lastEnd : i * step + step - 1, text: `Line ${i} about the budget.` })),
     prints: [],
   })
   writeState(dir, { state: 'stopped', heartbeatMs: 1 })
@@ -272,7 +272,8 @@ test('host: auto prepare', async () => {
   const AN = fakeAnalysis({ runs: [{ ok: false, noResult: true, message: 'exit 1, no result' }, { ok: true, analysis: {}, dropped: 0 }] })
   let lines = 12
   let step = 12
-  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], lines, step) }))
+  let lastEnd
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], lines, step, lastEnd) }))
   const f = setup({ processes: procs, deps: { AN } })
   f.ctx.settings.project.autoPrepare = true
   f.ctx.settings.project.prepareModel = 'haiku'
@@ -296,7 +297,11 @@ test('host: auto prepare', async () => {
   // A bad answer is not retried; a short recording (fewer than 10 lines, or under 2:00) is not run at all.
   const runs = [{ ok: false, message: 'not one JSON object' }]
   const AN2 = fakeAnalysis({ runs })
-  const g = setup({ processes: fakeProcesses((argv) => ({ effect: () => meeting(argv[4], lines, step) })), deps: { AN: AN2 } })
+  // The view as the data functions give it, with the first `hide` lines taken out as the call's echo.
+  let hide = 0
+  const pend = pendingData()
+  const N2 = { ...pend.N, view: (d, o) => { const v = pend.N.view(d, o); return v && { ...v, lines: v.lines.map((l, i) => (i < hide ? { ...l, fix: 'echo' } : l)) } } }
+  const g = setup({ processes: fakeProcesses((argv) => ({ effect: () => meeting(argv[4], lines, step, lastEnd) })), deps: { AN: AN2, N: N2 } })
   g.ctx.settings.project.autoPrepare = true
   const dir2 = path.join(g.meetings, name)
   writeState(dir2, { state: 'stopped', heartbeatMs: 1 })
@@ -318,12 +323,26 @@ test('host: auto prepare', async () => {
   await g.panel({ type: 'transcribe', name }, 'desktop', 'owner')
   await settle()
   assert.equal(AN2.calls.length, 1, 'under two minutes: skipped')
+  // Exactly 10 lines ending at exactly 2:00: run.
+  lastEnd = 120
+  runs.push({ ok: true, analysis: {}, dropped: 0 })
+  await g.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await until(() => !g.h.passes.size && AN2.calls.length === 2)
+  // Twelve lines over three minutes, three of them the call's echo: nine shown, skipped.
+  lines = 12
+  lastEnd = 180
+  hide = 3
+  await g.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await settle()
+  assert.equal(AN2.calls.length, 2, 'echo lines do not count')
+  hide = 0
+  lastEnd = undefined
   // The setting off: never.
   g.ctx.settings.project.autoPrepare = false
   lines = 30
   await g.panel({ type: 'transcribe', name }, 'desktop', 'owner')
   await settle()
-  assert.equal(AN2.calls.length, 1)
+  assert.equal(AN2.calls.length, 2, 'the setting off: no run')
   // Never on load: a new host over the same transcribed meeting runs nothing.
   const AN3 = fakeAnalysis()
   const k = setup({ meetings: g.meetings, deps: { AN: AN3 } })
@@ -389,7 +408,10 @@ test('host: a plugin stop kills a running pass and closes the windows', async ()
 })
 
 test('host: Discuss records the notes sent for the panel row; Trash from the panel clears the notes and closes the window', async () => {
-  const f = setup()
+  // The Mac's Trash stood in for: the folder goes, nothing reaches the real Trash.
+  const trashed = []
+  const M = { ...pendingData().M, trash: async (d) => (trashed.push(d), fs.rmSync(d, { recursive: true }), { ok: true }) }
+  const f = setup({ deps: { M } })
   const name = '2026-12-02_090000'
   const dir = path.join(f.meetings, name)
   meeting(dir, 12)
@@ -421,17 +443,28 @@ test('host: Discuss records the notes sent for the panel row; Trash from the pan
   await f.panel({ type: 'open', name }, 'desktop', 'owner')
   const ov3 = f.overlay.started[2]
   await notes.add({ quote: 'q', text: 'one more' })
-  // The real trash command is the Mac's: stand it in with an exec that removes the folder.
-  f.ctx.exec = async (argv) => {
-    if (/trash$/.test(argv[0])) fs.rmSync(argv[argv.length - 1], { recursive: true })
-    return { code: 0, stdout: '', stderr: '' }
-  }
   await f.panel({ type: 'trash', name }, 'desktop', 'owner')
-  if (fs.existsSync('/usr/bin/trash')) {
-    assert.equal(f.postsTo('desktop').pop().text, 'Moved to the Trash.')
-    assert.equal(ov3.closed, true)
-    assert.deepEqual((await notes.list()).notes, [])
+  assert.deepEqual(trashed, [dir])
+  assert.equal(f.postsTo('desktop').pop().text, 'Moved to the Trash.')
+  assert.equal(ov3.closed, true)
+  assert.deepEqual((await notes.list()).notes, [])
+})
+
+test('host: claude is found on the absolute PATH entries only, else plain claude', async () => {
+  const bin = tmp()
+  fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const rel = path.relative(process.cwd(), bin)
+  const binOf = async (pathEnv) => {
+    const AN = fakeAnalysis({ runs: [{ ok: true, analysis: {}, dropped: 0 }] })
+    const f = setup({ deps: { AN, claudeBin: undefined, pathEnv } })
+    meeting(path.join(f.meetings, '2026-12-02_090000'), 3)
+    await f.panel({ type: 'prepare', name: '2026-12-02_090000' }, 'desktop', 'owner')
+    await until(() => AN.calls.length === 1 && !f.h.passes.size)
+    return AN.calls[0].bin
   }
+  assert.equal(await binOf(`${rel}${path.delimiter}${bin}`), path.join(bin, 'claude'))
+  assert.equal(await binOf(rel), 'claude', 'a relative entry is never searched')
+  assert.equal(await binOf(''), 'claude')
 })
 
 test('host: names proposed by ccc reach an open window as a delta', async () => {
