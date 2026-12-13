@@ -11,7 +11,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createListen } = require('../host')
 const I = require('../lib/install')
-const { tmp, cleanup, settle, until, fakeCtx, fakeInstall, fakeProcesses, writeState, writeCurrent, testPin, fakeFetch, pendingData, fakeAnalysis } = require('./helpers/fake')
+const { tmp, cleanup, settle, until, fakeCtx, fakeInstall, fakeProcesses, writeState, writeCurrent, testPin, fakeFetch, fakeAnalysis } = require('./helpers/fake')
 const { writeMeeting } = require('./helpers/voices')
 // The plugin's own version, as `ccc listen status` prints it (a release bumps plugin.json only).
 const VERSION_RE = require('../plugin.json').version.replace(/\./g, '\\.')
@@ -41,7 +41,7 @@ function setup(o = {}) {
   const meetings = o.meetings || path.join(tmp(), 'Meetings')
   if (o.installed !== false) fakeInstall(home)
   const f = fakeCtx({ appDataDir: home, projectDir: o.projectDir || tmp(), serverMode: o.serverMode, settings: { meetingsFolder: meetings }, shared: o.shared, exec: o.exec || recorderExec(home), processes: o.processes })
-  const h = createListen(f.ctx, { env: MAC, tickMs: 1e9, startWaitMs: 2000, cliStartWaitMs: 2000, startPollMs: 5, claudeBin: '/fake/bin/claude', ...pendingData(), ...(o.deps || {}) })
+  const h = createListen(f.ctx, { env: MAC, tickMs: 1e9, startWaitMs: 2000, cliStartWaitMs: 2000, startPollMs: 5, claudeBin: '/fake/bin/claude', ...(o.deps || {}) })
   hosts.push(h)
   return { ...f, h, home, meetings }
 }
@@ -299,8 +299,8 @@ test('host: auto prepare', async () => {
   const AN2 = fakeAnalysis({ runs })
   // The view as the data functions give it, with the first `hide` lines taken out as the call's echo.
   let hide = 0
-  const pend = pendingData()
-  const N2 = { ...pend.N, view: (d, o) => { const v = pend.N.view(d, o); return v && { ...v, lines: v.lines.map((l, i) => (i < hide ? { ...l, fix: 'echo' } : l)) } } }
+  const N0 = require('../lib/naming')
+  const N2 = { ...N0, view: (d, o) => { const v = N0.view(d, o); return v && { ...v, lines: v.lines.map((l, i) => (i < hide ? { ...l, fix: 'echo' } : l)) } } }
   const g = setup({ processes: fakeProcesses((argv) => ({ effect: () => meeting(argv[4], lines, step, lastEnd) })), deps: { AN: AN2, N: N2 } })
   g.ctx.settings.project.autoPrepare = true
   const dir2 = path.join(g.meetings, name)
@@ -410,7 +410,7 @@ test('host: a plugin stop kills a running pass and closes the windows', async ()
 test('host: Discuss records the notes sent for the panel row; Trash from the panel clears the notes and closes the window', async () => {
   // The Mac's Trash stood in for: the folder goes, nothing reaches the real Trash.
   const trashed = []
-  const M = { ...pendingData().M, trash: async (d) => (trashed.push(d), fs.rmSync(d, { recursive: true }), { ok: true }) }
+  const M = { ...require('../lib/meetings'), trash: async (d) => (trashed.push(d), fs.rmSync(d, { recursive: true }), { ok: true }) }
   const f = setup({ deps: { M } })
   const name = '2026-12-02_090000'
   const dir = path.join(f.meetings, name)

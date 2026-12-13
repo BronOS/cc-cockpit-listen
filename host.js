@@ -504,7 +504,8 @@ function createListen(ctx, deps = {}) {
     stopping.signal.addEventListener('abort', stop)
     let r
     try {
-      const args = { home, dir, processes: ctx.processes, exec: ctx.exec, bin: claudeBin(), settings: passSettings(), signal: p.ac.signal }
+      // The pass logs its own outcome lines (busy, stale, canceled, done), text-free.
+      const args = { home, dir, processes: ctx.processes, exec: ctx.exec, bin: claudeBin(), settings: passSettings(), signal: p.ac.signal, log: (s) => log.info(s) }
       r = await D.AN.run(args)
       // The automatic run tries once more only when Claude exited with no result at all (a crash, a network cut);
       // a bad answer is not retried, and a click never is.
@@ -515,8 +516,7 @@ function createListen(ctx, deps = {}) {
       if (!r || !r.ok) {
         const res = r || {}
         if (!res.canceled && !res.busy && !res.stale) passFailed.set(dir, oneLine(res.message || 'Claude gave no result.', 400))
-        log.info(`pass ${res.canceled ? 'canceled' : res.busy ? 'busy' : res.stale ? 'dropped (stale)' : 'failed'}: ${path.basename(dir)}`)
-      } else log.info(`pass done: ${path.basename(dir)}${r.dropped ? `, ${r.dropped} items left out` : ''}`)
+      }
       return r
     } catch (e) {
       passFailed.set(dir, why(e))

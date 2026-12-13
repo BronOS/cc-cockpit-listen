@@ -359,57 +359,6 @@ function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared,
 }
 
 /**
- * Until the data task's modules are merged into this branch: the functions it adds, filled in over the real 0.4
- * modules in the interface's shapes, so the host's tests run here on the real naming files. Each fill-in gives way
- * to the real function as soon as the module has it (a view that carries its own `pass`, a `snapshot`, a
- * search module), so after the merge the tests run on the real ones with no edit here; then drop this.
- */
-function pendingData() {
-  const crypto = require('node:crypto')
-  const real = (p) => {
-    try {
-      return require(p)
-    } catch (e) {
-      if (e && e.code === 'MODULE_NOT_FOUND' && String(e.message).includes(p.split('/').pop())) return {}
-      throw e
-    }
-  }
-  const N0 = require('../../lib/naming')
-  const A0 = require('../../lib/audio')
-  const M0 = require('../../lib/meetings')
-  const V0 = require('../../lib/voices')
-  const AN0 = real('../../lib/analysis')
-  const S0 = real('../../lib/search')
-  const { readCapped } = require('../../lib/files')
-  const passOf = (dir) => {
-    const lines = V0.parseTranscript(readCapped(path.join(dir, 'transcript.json'), 16 * 1024 * 1024))
-    return lines ? crypto.createHash('sha256').update(JSON.stringify(lines.map((l) => [l.start, l.end, l.text, l.label]))).digest('hex').slice(0, 16) : null
-  }
-  const later = { ok: false, message: 'Not on this branch yet.' }
-  return {
-    N: {
-      snapshot: () => null,
-      restore: () => ({ ok: false, stale: true, message: 'That can no longer be undone.' }),
-      tick: () => later,
-      reject: () => later,
-      ...N0,
-      view: (dir, o) => {
-        const v = N0.view(dir, o)
-        return !v || typeof v.pass === 'string' ? v : { clips: {}, suggested: [], rejected: [], ...v, pass: passOf(dir) }
-      },
-    },
-    A: {
-      info: (dir) => (A0.hasAudio(dir) ? { ok: true, rate: 16000, seconds: 0, parts: 1, gain: 1 } : { ok: false, message: 'No recording.' }),
-      part: () => later,
-      ...A0,
-    },
-    M: { readDraft: () => null, ...M0 },
-    AN: { ...fakeAnalysis(), ...AN0 },
-    S: S0.create ? S0 : { create: () => ({ query: async () => ({ hits: [] }) }) },
-  }
-}
-
-/**
  * A fake lib/analysis: the real module's lists, `read` from `reads` (dir -> { analysis, stale }), `run` answering from `runs`
  * (a queue of results or functions of the args; at most 20 calls, so a loop fails fast). Records each run's args.
  */
@@ -433,4 +382,4 @@ function fakeAnalysis({ runs = [], reads = new Map() } = {}) {
   }
 }
 
-module.exports = { pendingData, fakeAnalysis, tmp, cleanup, settle, until, testPin, fakeFetch, fakeProcesses, fakeInstall, writeState, writeCurrent, fakeCtx, fakeOverlays, fakeNotes, PAGE_MESSAGE_CHARS }
+module.exports = { fakeAnalysis, tmp, cleanup, settle, until, testPin, fakeFetch, fakeProcesses, fakeInstall, writeState, writeCurrent, fakeCtx, fakeOverlays, fakeNotes, PAGE_MESSAGE_CHARS }
