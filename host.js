@@ -254,7 +254,7 @@ function createListen(ctx, deps = {}) {
     for (const m of list) {
       const dir = path.join(f.dir, m.name)
       const p = passState(dir)
-      if (p === 'running') m.prepared = 'running'
+      if (p === 'running' || p === 'elsewhere') m.prepared = 'running'
       else if (p && p.failed) m.prepared = 'failed'
       if (notesSent[m.name]) m.notesSent = notesSent[m.name]
     }
@@ -339,9 +339,13 @@ function createListen(ctx, deps = {}) {
     // An automatic run that waited for an older pass: now, when none runs.
     for (const dir of [...autoWaiting]) if (!passes.has(dir) && !K.passRunning(home, dir, now())) autoPrepare(dir)
   }
-  /** The pass state shown for a meeting: this window's run, another window's (its lock), or this window's failure. */
+  /**
+   * The pass state shown for a meeting: this window's run ('running'), another window's ('elsewhere', from its lock:
+   * only that window can cancel it), or this window's failure.
+   */
   function passState(dir) {
-    if (passes.has(dir) || K.passRunning(home, dir, now())) return 'running'
+    if (passes.has(dir)) return 'running'
+    if (K.passRunning(home, dir, now())) return 'elsewhere'
     return passFailed.has(dir) ? { failed: passFailed.get(dir) } : null
   }
 
@@ -688,7 +692,13 @@ function createListen(ctx, deps = {}) {
       prepare: (dir) => startPrepare(dir),
       cancel: (dir) => {
         const p = passes.get(dir)
-        if (!p) return { ok: false, reason: 'invalid', message: 'Claude is not preparing this meeting.' }
+        if (!p) {
+          if (K.passRunning(home, dir, now())) return { ok: false, reason: 'invalid', message: 'Claude is preparing this meeting in another window: cancel it there.' }
+          return { ok: false, reason: 'invalid', message: 'Claude is not preparing this meeting.' }
+        }
+        // Cancel stops what Claude would do for this meeting now: the automatic run waiting for this pass goes too
+        // (it would otherwise start the moment this one ends).
+        autoWaiting.delete(dir)
         p.ac.abort()
         return { ok: true }
       },
