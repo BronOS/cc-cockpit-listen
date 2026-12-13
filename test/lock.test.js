@@ -85,14 +85,15 @@ test('lock: no home means no lock (callers from before the locks)', { timeout: 5
 test('lock: one pass per meeting: a second take is refused, touch keeps it, release frees it, stale after 60 s', { timeout: 5000 }, () => {
   const home = tmp()
   const id = K.takePass(home, '/m')
+  assert.deepEqual(Object.keys(id), ['id', 'path'])
   assert.ok(id)
   assert.equal(K.takePass(home, '/m'), null)
   assert.equal(K.passRunning(home, '/m'), true)
-  assert.equal(K.touchPass(home, '/m', id), true)
-  assert.equal(K.touchPass(home, '/m', 'not-mine'), false)
-  K.releasePass(home, '/m', 'not-mine')
+  assert.equal(K.touchPass(id), true)
+  assert.equal(K.touchPass({ ...id, id: 'not-mine' }), false)
+  K.releasePass({ ...id, id: 'not-mine' })
   assert.equal(K.passRunning(home, '/m'), true)
-  K.releasePass(home, '/m', id)
+  K.releasePass(id)
   assert.equal(K.passRunning(home, '/m'), false)
   assert.equal(K.PASS_STALE_MS, 60000)
   // Stale: another process's pass lock not touched for over 60 s is free.
@@ -164,4 +165,67 @@ test('lock: one meeting is one lock through a symlink or another case of its pat
   if (fs.existsSync(upper)) assert.equal(K.lockPath(home, 'edit', upper), K.lockPath(home, 'edit', real))
   // A folder that does not exist yet still has a lock path.
   assert.match(K.lockPath(home, 'voices', path.join(home, 'none')), /voices-[0-9a-f]{16}\.lock$/)
+})
+
+test('lock: a generation number used again (taken, released, taken anew meanwhile) never gives two holders', { timeout: 5000 }, () => {
+  const F = require('../lib/files')
+  const home = tmp()
+  const p = K.lockPath(home, 'edit', '/m')
+  F.takeLock(p, 1000, 'dead')
+  const old = new Date(Date.now() - 5000)
+  fs.utimesSync(path.join(p, '0'), old, old)
+  let c = null
+  // A reads generation 0 as stale. Meanwhile B takes the lock over (1) and releases it, and C takes it anew (0).
+  const a = F.takeLock(p, 1000, 'a', Date.now(), {
+    afterRead: () => {
+      const b = F.takeLock(p, 1000, 'b')
+      assert.ok(b)
+      F.releaseLock(p, b)
+      c = F.takeLock(p, 1000, 'c')
+    },
+  })
+  assert.ok(c)
+  assert.equal(a, null, 'A gives up: C holds a live generation')
+  assert.equal(F.lockHolder(p, 1000).id, c)
+  F.releaseLock(p, c)
+  assert.equal(F.lockHolder(p, 1000), null)
+})
+
+test('lock: moving an old single-file lock aside never moves a live lock folder', { timeout: 5000 }, () => {
+  const F = require('../lib/files')
+  const home = tmp()
+  const p = K.lockPath(home, 'edit', '/m')
+  fs.mkdirSync(path.dirname(p), { recursive: true })
+  fs.writeFileSync(p, JSON.stringify({ id: 'old', pid: 999999, at: 0 }))
+  const old = new Date(Date.now() - 60000)
+  fs.utimesSync(p, old, old)
+  let c = null
+  // Between reading the old file as stale and moving it, another host migrates it and takes the new lock.
+  let a
+  assert.doesNotThrow(() => {
+    a = F.takeLock(p, 1000, 'a', Date.now(), {
+      beforeOldMove: () => {
+        fs.rmSync(p)
+        c = F.takeLock(p, 1000, 'c')
+      },
+    })
+  })
+  assert.ok(c)
+  assert.equal(a, null)
+  assert.equal(F.lockHolder(p, 1000).id, c, 'the live folder is where it was')
+  assert.deepEqual(fs.readdirSync(path.dirname(p)).filter((n) => n !== path.basename(p)), [], 'nothing left aside')
+})
+
+test('lock: the pass lock keeps its path for the whole pass, even when the meeting\'s path reads differently later', { timeout: 5000 }, () => {
+  const home = tmp()
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-lock-move-'))
+  const dir = path.join(base, '2026-12-04_093015')
+  fs.mkdirSync(dir)
+  const lock = K.takePass(home, dir)
+  assert.ok(lock)
+  // The meetings folder moves (renamed in Finder): the old path no longer resolves to the same real path.
+  fs.renameSync(base, base + '-moved')
+  assert.equal(K.touchPass(lock), true)
+  K.releasePass(lock)
+  assert.deepEqual(fs.readdirSync(path.join(home, 'locks')), [])
 })

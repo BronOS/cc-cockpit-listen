@@ -32,7 +32,8 @@ const R = require('./lib/recorder')
 const CLI = require('./lib/cli')
 const { LiveTail, LevelWatch } = require('./lib/live')
 const { hidden } = require('./lib/prompt')
-const { createWindows } = require('./lib/window')
+const { createWindows, errCode } = require('./lib/window')
+const K = require('./lib/lock')
 const { lastLines, lockHolder, oneLine } = require('./lib/files')
 
 /**
@@ -57,6 +58,7 @@ const NOTES_SENT_MAX = 500
 const AUTO_MIN_LINES = 10
 const AUTO_MIN_SECONDS = 120
 const NO_CLAUDE = 'Claude Code was not found on your login PATH.'
+const NOT_SAVED = "Claude's answer was not saved: another window kept this meeting busy. Prepare again."
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -121,7 +123,9 @@ function createListen(ctx, deps = {}) {
   const searching = new Map() // owner view -> the seq of its latest search (an older answer is dropped)
   const passes = new Map() // meeting dir -> { ac, auto, done }: Claude passes this window runs
   const passFailed = new Map() // meeting dir -> why this window's last pass failed (until the next one)
-  const namesSeen = new Map() // meeting dir of an open window -> names.json's mtime when we last drew it
+  const namesSeen = new Map() // meeting dir of an open window -> its names.json and voices.json mtimes when last drawn
+  const prepSeen = new Map() // meeting dir of an open window -> its pass state and analysis.json when last drawn
+  const autoWaiting = new Set() // meeting dirs whose automatic run waits for an older pass to end
   let notesSent = {} // meeting name -> { count, at }, from ctx.storage
   let searcher = null
   const mine = new Set() // meetings this window started, waiting for `stopped` to be transcribed here
@@ -147,7 +151,7 @@ function createListen(ctx, deps = {}) {
     } catch (e) {
       // A view that is gone throws: forget it. Anything else (a message over 1 MiB) is a bug of ours: logged, and
       // the view stays.
-      if (typeof ctx.views === 'object' && ctx.views && typeof ctx.views.access === 'function' && ctx.views.access(view) !== undefined) log.warn('post: ' + why(e))
+      if (typeof ctx.views === 'object' && ctx.views && typeof ctx.views.access === 'function' && ctx.views.access(view) !== undefined) log.warn('post: ' + errCode(e))
       else views.delete(view)
     }
   }
@@ -249,8 +253,9 @@ function createListen(ctx, deps = {}) {
     const list = f.dir ? D.M.list(f.dir, { home, now: now(), cache: search() }) : []
     for (const m of list) {
       const dir = path.join(f.dir, m.name)
-      if (passes.has(dir)) m.prepared = 'running'
-      else if (passFailed.has(dir)) m.prepared = 'failed'
+      const p = passState(dir)
+      if (p === 'running') m.prepared = 'running'
+      else if (p && p.failed) m.prepared = 'failed'
       if (notesSent[m.name]) m.notesSent = notesSent[m.name]
     }
     return { type: 'meetings', list }
@@ -261,7 +266,7 @@ function createListen(ctx, deps = {}) {
   async function tick() {
     if (disposed) return
     ticks++
-    if (!views.size && !mine.size && ticks % IDLE_EVERY !== 0) return
+    if (!views.size && !mine.size && !windows.count() && ticks % IDLE_EVERY !== 0) return
     const cur = currentRec()
     if (cur && cur.live) {
       if (!live || live.out !== cur.out) {
@@ -295,21 +300,26 @@ function createListen(ctx, deps = {}) {
     }
     if (views.size && ticks % LIST_EVERY === 0) toViews(meetingsMessage())
     windows.busy()
-    if (ticks % LIST_EVERY === 0) watchNames()
+    // Every tick while a window is open (three at most, a few stats each): a pass ending elsewhere shows at once.
+    if (windows.count() || autoWaiting.size) watchNames()
     decorate(msg.rec)
   }
 
-  /** names.json's mtime, or 0 when it is not there. */
-  const namesMtime = (dir) => {
+  const mtimeOf = (p) => {
     try {
-      return fs.statSync(path.join(dir, 'names.json')).mtimeMs
+      return p ? fs.statSync(p).mtimeMs : 0
     } catch {
       return 0
     }
   }
+  /** What an open window's naming is drawn from: names.json and voices.json (a tick changes only voices.json). */
+  const namesMtime = (dir) => `${mtimeOf(path.join(dir, 'names.json'))}/${mtimeOf(voicesFile())}`
+  /** What its Summary card is drawn from: the pass state (this window's or another's) and analysis.json. */
+  const prepSig = (dir) => `${JSON.stringify(passState(dir))}/${mtimeOf(path.join(dir, 'analysis.json'))}`
   /**
-   * An open window's names changed outside this window (another window of a project on the same meetings folder):
-   * every copy gets the change. Our own changes record the mtime first, so they are not sent twice.
+   * An open window's files changed outside it (another window of a project on the same meetings folder: a name, a
+   * tick, a pass started or ended): every copy gets the change. The starting point is taken when the window opens, and
+   * our own changes record theirs first, so they are not sent twice.
    */
   function watchNames() {
     for (const dir of windows.dirs()) {
@@ -319,7 +329,20 @@ function createListen(ctx, deps = {}) {
         namesSeen.set(dir, t)
         windows.refresh(dir)
       }
+      const p = prepSig(dir)
+      if (!prepSeen.has(dir)) prepSeen.set(dir, p)
+      else if (prepSeen.get(dir) !== p) {
+        prepSeen.set(dir, p)
+        windows.prep(dir)
+      }
     }
+    // An automatic run that waited for an older pass: now, when none runs.
+    for (const dir of [...autoWaiting]) if (!passes.has(dir) && !K.passRunning(home, dir, now())) autoPrepare(dir)
+  }
+  /** The pass state shown for a meeting: this window's run, another window's (its lock), or this window's failure. */
+  function passState(dir) {
+    if (passes.has(dir) || K.passRunning(home, dir, now())) return 'running'
+    return passFailed.has(dir) ? { failed: passFailed.get(dir) } : null
   }
 
   /** The panel icon's dot and the header's elapsed time while a recording runs. */
@@ -345,7 +368,7 @@ function createListen(ctx, deps = {}) {
     if (ticking) return
     ticking = true
     tick()
-      .catch((e) => log.warn('tick: ' + why(e)))
+      .catch((e) => log.warn('tick: ' + errCode(e)))
       .finally(() => (ticking = false))
   }, deps.tickMs || TICK_MS)
   if (timer.unref) timer.unref()
@@ -440,16 +463,18 @@ function createListen(ctx, deps = {}) {
           const r = D.N.afterPass(dir, { voicesFile: voicesFile(), startedAt, home })
           if (!r.ok) log.info('names: ' + r.message)
         } catch (e) {
-          log.warn('names after the pass: ' + why(e))
+          log.warn('names after the pass: ' + errCode(e))
         }
         running.delete(dir)
+        // A failed pass was about the transcript that is gone.
+        passFailed.delete(dir)
         windows.busy()
         windows.reload(dir)
         autoPrepare(dir)
         if (typeof ctx.notify === 'function') ctx.notify(`The transcript of ${D.M.dateText(name)} is ready.`, { title: 'Listen' }).catch(() => {})
       } else if (!res.busy) {
         lastError = `${D.M.dateText(name)}: ${res.message}`
-        log.warn('transcribe: ' + lastError)
+        log.warn('transcribe failed') // its text (the recorder's words, file names) is the panel's, never the log's
       }
       return res
     } catch (e) {
@@ -504,6 +529,7 @@ function createListen(ctx, deps = {}) {
    */
   function startPrepare(dir, { auto = false } = {}) {
     if (passes.has(dir)) return { ok: false, reason: 'busy', message: 'Claude is preparing this meeting already.' }
+    if (K.passRunning(home, dir, now())) return { ok: false, reason: 'busy', message: 'Claude is preparing this meeting in another window.' }
     const busy = meetingBusy(dir)
     if (busy) return { ok: false, reason: 'busy', message: busy }
     const bin = claudeBin()
@@ -537,16 +563,21 @@ function createListen(ctx, deps = {}) {
       }
       if (!r || !r.ok) {
         const res = r || {}
-        if (!res.canceled && !res.busy && !res.stale) passFailed.set(dir, oneLine(res.message || 'Claude gave no result.', 400))
+        // Not a failure: a Cancel, a stale answer (Transcribe again meanwhile), another window's pass at the start. An
+        // answer that could not be written because another window held the meeting past the wait is one, said so.
+        if (res.busy && res.message === K.BUSY_TEXT) passFailed.set(dir, NOT_SAVED)
+        else if (!res.canceled && !res.busy && !res.stale) passFailed.set(dir, oneLine(res.message || 'Claude gave no result.', 400))
       }
       return r
     } catch (e) {
       passFailed.set(dir, why(e))
-      log.warn('pass: ' + why(e))
+      log.warn('pass: ' + errCode(e))
       return { ok: false, message: why(e) }
     } finally {
       stopping.signal.removeEventListener('abort', stop)
       if (passes.get(dir) === p) passes.delete(dir)
+      // An automatic run that waited for this one starts now (on the transcript as it is).
+      if (autoWaiting.has(dir)) setImmediate(() => !disposed && autoPrepare(dir))
       if (!disposed) {
         windows.prep(dir)
         windows.refresh(dir) // the pass replaced the suggested names
@@ -561,13 +592,21 @@ function createListen(ctx, deps = {}) {
    * 2:00; echo-hidden lines do not count).
    */
   function autoPrepare(dir) {
+    autoWaiting.delete(dir)
     const s = (ctx.settings && ctx.settings.project) || {}
     if (s.autoPrepare !== true) return
+    if (passes.has(dir) || K.passRunning(home, dir, now())) {
+      // An older pass still runs (a click before Transcribe again, another window's): its answer will be stale, so
+      // this run waits for it and starts once it ends.
+      autoWaiting.add(dir)
+      log.info('auto prepare waits')
+      return
+    }
     let v = null
     try {
       v = D.N.view(dir, { voicesFile: voicesFile() })
     } catch (e) {
-      log.warn('auto prepare: ' + why(e))
+      log.warn('auto prepare: ' + errCode(e))
     }
     const shown = v ? v.lines.filter((l) => !hidden(l)) : []
     const end = shown.length ? shown[shown.length - 1].end : 0
@@ -616,7 +655,7 @@ function createListen(ctx, deps = {}) {
     notesSent[name] = { count, at: now() }
     const names = Object.keys(notesSent).sort((a, b) => notesSent[b].at - notesSent[a].at)
     for (const n of names.slice(NOTES_SENT_MAX)) delete notesSent[n]
-    if (ctx.storage) await ctx.storage.set(KEY_NOTES_SENT, notesSent).catch((e) => log.warn('notes sent not kept: ' + why(e)))
+    if (ctx.storage) await ctx.storage.set(KEY_NOTES_SENT, notesSent).catch((e) => log.warn('notes sent not kept: ' + errCode(e)))
     toViews(meetingsMessage())
   }
   if (ctx.storage && typeof ctx.storage.get === 'function') {
@@ -644,7 +683,7 @@ function createListen(ctx, deps = {}) {
       },
       voicesFile,
       busy: meetingBusy,
-      passState: (dir) => (passes.has(dir) ? 'running' : passFailed.has(dir) ? { failed: passFailed.get(dir) } : null),
+      passState,
       passSettings,
       prepare: (dir) => startPrepare(dir),
       cancel: (dir) => {
@@ -673,7 +712,8 @@ function createListen(ctx, deps = {}) {
     keep(
       ctx.onSettingsChange(() => {
         const next = folder().dir
-        if (next === folderNow) return
+        // The same folder: the windows show the new settings (the pass's model and effort, Recognise voices).
+        if (next === folderNow) return windows.settingsChanged()
         folderNow = next
         windows.closeAll()
         toViews(meetingsMessage())
@@ -736,6 +776,14 @@ function createListen(ctx, deps = {}) {
         // The meeting's window, at a line when a search result was clicked (flashed with the query, never played).
         const r = windows.open(String(m.name || ''), { view, index: m.index, query: m.query })
         if (!r.ok) notice(view, r.message, true)
+        else if (!r.focused) {
+          // What the new window drew from: a change from here on (another window's) is sent to it.
+          const t = meetingOf({ name: m.name })
+          if (!t.error) {
+            namesSeen.set(t.dir, namesMtime(t.dir))
+            prepSeen.set(t.dir, prepSig(t.dir))
+          }
+        }
         return
       }
       case 'prepare': {
@@ -789,7 +837,7 @@ function createListen(ctx, deps = {}) {
     keep(
       ctx.panels.onMessage(PANEL, (m, from) =>
         onPanel(m, from).catch((e) => {
-          log.warn('panel: ' + why(e))
+          log.warn('panel: ' + errCode(e))
           if (from && from.view && from.access === 'owner') notice(from.view, why(e), true)
         })
       )
@@ -877,7 +925,7 @@ function createListen(ctx, deps = {}) {
     } catch (e) {
       installError = why(e)
       await ctx.appStorage.set(KEY_INSTALL_ERROR, installError).catch(() => {})
-      log.warn('install: ' + installError)
+      log.warn('install failed: ' + errCode(e))
       return { ok: false, message: installError }
     } finally {
       installing = null
@@ -906,7 +954,9 @@ function createListen(ctx, deps = {}) {
     if (f.error) return { ok: false, message: f.error }
     const p = D.N.voicesPath(f.dir)
     if (m.type === 'forgetVoices') {
-      D.N.forgetAll(p, { home })
+      // Its own answer: refused while another window holds the voices file (nothing deleted), and then said so.
+      const r = D.N.forgetAll(p, { home })
+      if (!r || !r.ok) return { ok: false, message: (r && r.message) || 'The voices could not be forgotten.' }
       log.info('forgot all voices')
       return { ok: true }
     }
@@ -988,7 +1038,7 @@ function createListen(ctx, deps = {}) {
             if (!res.ok && page === pg) pg.post({ type: 'refused', reason: oneLine(res.message, 400) })
             await pushPage(true)
           } catch (e) {
-            log.warn('settings page: ' + why(e))
+            log.warn('settings page: ' + errCode(e))
             if (page === pg) pg.post({ type: 'refused', reason: why(e) })
           }
         })

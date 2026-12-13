@@ -40,6 +40,7 @@ function fakeData(o = {}) {
     rejected: [],
     known: ['Sam'],
   }
+  if (o.manyLines) st.lines = Array.from({ length: 2000 }, (_, i) => ({ i, start: i * 5, end: i * 5 + 4, speaker: 'Sam', label: 'Speaker 1', text: `Line ${i}: ${'the budget for the next quarter '.repeat(2)}`, fix: null }))
   const ok = (extra = {}) => ({ ok: true, rev: String(++rev), ...extra })
   const guard = (name, dir, op) => {
     calls.push([name, dir, op])
@@ -48,13 +49,29 @@ function fakeData(o = {}) {
   }
   const N = {
     view: (dir, opts) => (o.noView ? null : structuredClone({ ...st, recognise: !!(opts && opts.voicesFile), measured: true, modelChanged: false, audio: true })),
-    confirm: (dir, op) => guard('confirm', dir, op) || ((st.labels.find((l) => l.label === op.label).name = op.name), ok({ sample: false, modelChanged: false })),
+    confirm: (dir, op) => {
+      const no = guard('confirm', dir, op)
+      if (no) return no
+      if (o.throwConfirm) throw new Error('EIO: the names file could not be read')
+      const l = st.labels.find((x) => x.label === op.label)
+      if (o.full) return (l.name = op.name), ok({ sample: false, full: true, modelChanged: false })
+      // The same name again changes nothing: the files' rev stays.
+      if (l.name === op.name) return { ok: true, rev: String(rev), sample: false, modelChanged: false }
+      l.name = op.name
+      return ok({ sample: false, modelChanged: false })
+    },
     forget: (dir, op) => guard('forget', dir, op) || ((st.labels.find((l) => l.label === op.label).name = null), ok()),
     fixLine: (dir, op) => guard('fixLine', dir, op) || ((st.lines[op.index].fix = op.to === null ? null : 'moved'), ok({ line: op.index, tookBack: false })),
-    tick: (dir, op) => guard('tick', dir, op) || (o.tickRefused ? { ok: false, reason: 'limit', message: 'Three clips per person at most: untick one first.' } : ok({ count: 1, warn: o.warn })),
+    tick: (dir, op) =>
+      guard('tick', dir, op) ||
+      (o.tickRefused ? { ok: false, reason: 'limit', message: 'Three clips per person at most: untick one first.' } : ((st.clips['Speaker 2'][0].ticked = op.on), ok({ count: op.on ? 1 : 0, warn: o.warn }))),
     reject: (dir, op) => guard('reject', dir, op) || (st.rejected.push({ label: op.label, name: op.name }), ok()),
     restore: (dir, snap, op) => {
       calls.push(['restore', dir, op])
+      if (o.restoreBusy && !o.restoreBusyDone) {
+        o.restoreBusyDone = true
+        return { ok: false, busy: true, reason: 'busy', message: 'Another window is changing this meeting right now: try again.' }
+      }
       if (op.rev !== String(rev)) return { ok: false, stale: true, message: 'Changed since.' }
       st = snap.st
       rev++
@@ -76,15 +93,16 @@ function fakeData(o = {}) {
     }
   }
 
+  // The recording as the files are now: `parts` grows while a meeting is still recorded.
   const audio = { ok: true, rate: 16000, seconds: 120, parts: 12, gain: 1.5 }
   const Aud = {
-    info: () => (o.noAudio ? { ok: false, message: 'no audio' } : audio),
-    part: (dir, index) => (calls.push(['part', dir, index]), { ok: true, index, rate: 16000, data: 'AAAA', last: index === 11 }),
+    info: () => (o.noAudio ? { ok: false, message: 'no audio' } : { ...audio }),
+    part: (dir, index) => (calls.push(['part', dir, index]), index >= audio.parts ? { ok: false, error: 'range', message: 'That part of the recording is not there.' } : { ok: true, index, rate: 16000, data: 'AAAA', last: index === audio.parts - 1 }),
     clip: (dir, s, e) => (calls.push(['clip', dir, s, e]), { ok: true, rate: 16000, parts: ['AAAA', 'BBBB'] }),
   }
   const AN = { read: () => o.analysis || null }
   const M = { readDraft: () => (o.draft ? { lines: [{ i: 0, start: 0, end: 4, speaker: 'Me', text: 'Hello.' }] } : null) }
-  return { calls, mods: () => ({ N, A: Aud, AN, M }), N }
+  return { calls, mods: () => ({ N, A: Aud, AN, M }), N, audio }
 }
 
 function setup(o = {}) {
@@ -98,6 +116,8 @@ function setup(o = {}) {
     appStorage: { get: async () => undefined, set: async () => {} },
     log: { warn() {}, info() {} },
   }
+  // What the host's settings and state say now (a test changes them, then tells the windows).
+  const live = { voicesFile: '/m/voices.json', busy: o.busy || null, settings: { model: 'sonnet', effort: 'medium', instructions: '' } }
   const said = []
   const discussed = []
   const changed = []
@@ -105,10 +125,10 @@ function setup(o = {}) {
     home: '/tmp/listen-home',
     serverMode: false,
     dirOf: (name) => (/^\d{4}-\d\d-\d\d_\d{6}$/.test(name) ? path.join('/m', name) : null),
-    voicesFile: () => '/m/voices.json',
-    busy: () => o.busy || null,
+    voicesFile: () => live.voicesFile,
+    busy: () => live.busy,
     passState: () => o.passState || null,
-    passSettings: () => ({ model: 'sonnet', effort: 'medium', instructions: '' }),
+    passSettings: () => ({ ...live.settings }),
     prepare: () => ({ ok: true }),
     cancel: () => ({ ok: true }),
     transcribe: async () => ({ ok: true }),
@@ -122,7 +142,7 @@ function setup(o = {}) {
   }
   let t = 1000
   const win = createWindows({ ctx, mods: data.mods, facts, now: () => t, log: (l) => logs.push(l) })
-  return { win, data, overlay, notes, logs, said, discussed, changed, facts, tick: (ms) => (t += ms) }
+  return { win, data, overlay, notes, logs, said, discussed, changed, facts, live, tick: (ms) => (t += ms) }
 }
 
 /** Opens A with owner copies connected (greeted after the kit's async read); returns the overlay record. */
@@ -533,4 +553,118 @@ test('window: busy changes ride a delta; a new pass replays the whole state', as
   s.win.refresh(path.join('/m', A))
   assert.equal(ov.to('c1').filter((m) => m.type === 'cc-kit.state').length, states + 1)
   assert.equal(stateOf(ov, 'c1').view.pass, 'ffffffffffffffff')
+})
+
+test('window: a naming answer comes after the delta that shows it; a tick redraws its clips', async () => {
+  const s = setup()
+  const ov = await opened(s)
+  ov.send({ type: 'listen.name', req: 1, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  let msgs = ov.to('c1').map((m) => m.type)
+  assert.ok(msgs.lastIndexOf('listen.delta') < msgs.lastIndexOf('listen.done'), 'the page sees the name before the toast: ' + msgs.join())
+  ov.send({ type: 'listen.tick', req: 2, pass: PASS, index: 1, on: true }, OWNER)
+  msgs = ov.to('c1')
+  const delta = msgs.filter((m) => m.type === 'listen.delta').pop()
+  assert.equal(delta.clips['Speaker 2'][0].ticked, true)
+  assert.ok(msgs.indexOf(delta) < msgs.indexOf(lastDone(ov, 'c1')))
+})
+
+test('window: a thrown error is answered with its own kind and a reason', async () => {
+  const s = setup({ throwConfirm: true })
+  const ov = await opened(s)
+  ov.send({ type: 'listen.name', req: 7, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  const d = lastDone(ov, 'c1')
+  assert.deepEqual([d.req, d.kind, d.ok, d.reason], [7, 'name', false, 'gone'])
+  assert.match(d.text, /could not be read/)
+})
+
+test('window: a meeting still being recorded plays past the parts it had when it opened', async () => {
+  const s = setup()
+  const ov = await opened(s)
+  s.data.audio.parts = 14 // the recording went on after the window opened
+  ov.send({ type: 'listen.play', req: 1, epoch: 1, index: 12 }, OWNER)
+  const p = ov.to('c1').filter((m) => m.type === 'listen.part').pop()
+  assert.deepEqual([p.index, p.error, p.data, p.last], [12, undefined, 'AAAA', false])
+  ov.send({ type: 'listen.play', req: 2, epoch: 1, index: 13 }, OWNER)
+  assert.equal(ov.to('c1').filter((m) => m.type === 'listen.part').pop().last, true, 'last as the file is now')
+  ov.send({ type: 'listen.play', req: 3, epoch: 1, index: 14 }, OWNER)
+  assert.equal(ov.to('c1').filter((m) => m.type === 'listen.part').pop().error, 'range')
+})
+
+test('window: Undo outlives a restore refused for now; the same name again keeps the first Undo', async () => {
+  const s = setup({ restoreBusy: true })
+  const ov = await opened(s)
+  ov.send({ type: 'listen.name', req: 1, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  const first = lastDone(ov, 'c1').undo.op
+  // A second click on the same name changes nothing: its answer offers the first Undo, which still works.
+  ov.send({ type: 'listen.name', req: 2, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  assert.equal(lastDone(ov, 'c1').undo.op, first)
+  ov.send({ type: 'listen.undo', req: 3, op: first }, OWNER)
+  assert.deepEqual([lastDone(ov, 'c1').ok, lastDone(ov, 'c1').reason], [false, 'busy'])
+  ov.send({ type: 'listen.undo', req: 4, op: first }, OWNER)
+  assert.deepEqual([lastDone(ov, 'c1').kind, lastDone(ov, 'c1').ok], ['undo', true])
+  assert.equal(stateOf(ov, 'c1').view.labels.find((l) => l.label === 'Speaker 2').name, null)
+})
+
+test('window: a hit with no line (a title, a topic) opens with its query, at the first line that has it', async () => {
+  const s = setup()
+  const ov = await opened(s, A, [OWNER], { query: 'nothing' })
+  assert.deepEqual([stateOf(ov, 'c1').goto.index, stateOf(ov, 'c1').goto.query], [1, 'nothing'])
+  const t = setup()
+  const ov2 = await opened(t, A, [OWNER], { query: 'quarterly' })
+  assert.deepEqual([stateOf(ov2, 'c1').goto.index, stateOf(ov2, 'c1').goto.query], [0, 'quarterly'], 'no line has it: the top, the query still filled in')
+})
+
+test('window: a live draft window is told when the meeting stops being busy', async () => {
+  const s = setup({ noView: true, draft: true, busy: 'It is being transcribed: wait for it to end.' })
+  const ov = await opened(s)
+  assert.equal(stateOf(ov, 'c1').busy, true)
+  s.live.busy = null // the final pass failed: the draft stays, no longer busy
+  s.win.busy()
+  assert.equal(stateOf(ov, 'c1').busy, false)
+})
+
+test('window: Ask past the cap keeps a stale summary, said to be from an earlier transcript', async () => {
+  const s = setup({ manyLines: true, analysis: { analysis: { summary: 'A review of the quarter budget.', topics: [] }, stale: true } })
+  const ov = await opened(s)
+  const a = await ov.ask(OWNER)
+  assert.match(a.text, /A review of the quarter budget\./)
+  assert.match(a.text, /earlier version of this transcript/)
+})
+
+test('window: a settings change reaches the open windows (the pass settings, Recognise voices)', async () => {
+  const s = setup()
+  const ov = await opened(s)
+  assert.equal(stateOf(ov, 'c1').view.recognise, true)
+  s.live.settings.model = 'opus'
+  s.live.voicesFile = null
+  s.win.settingsChanged()
+  const st = stateOf(ov, 'c1')
+  assert.deepEqual([st.prep.model, st.view.recognise], ['opus', false])
+})
+
+test('window: a name kept without a new voice sample says so', async () => {
+  const s = setup({ full: true })
+  const ov = await opened(s)
+  ov.send({ type: 'listen.name', req: 1, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  const d = lastDone(ov, 'c1')
+  assert.equal(d.ok, true)
+  assert.match(d.text, /^Speaker 2 is Lena\. /)
+  assert.match(d.text, /not kept/)
+  assert.match(d.text, /30/)
+})
+
+test('window: a window keeps the voices file it opened with; a closing window takes no more actions', async () => {
+  const s = setup()
+  const ov = await opened(s)
+  s.live.voicesFile = '/elsewhere/voices.json' // a new meetings folder, its message still on the way
+  ov.send({ type: 'listen.name', req: 1, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  assert.equal(s.data.calls.filter(([n]) => n === 'confirm').pop()[2].voicesFile, '/m/voices.json')
+  const n = s.data.calls.length
+  // The app ends the overlay a moment after close() (the copies are still connected meanwhile).
+  const close = ov.handle.close
+  ov.handle.close = () => setImmediate(close)
+  s.win.closeAll()
+  ov.send({ type: 'listen.forget', req: 2, pass: PASS, label: 'Speaker 2' }, OWNER)
+  assert.equal(s.data.calls.length, n, 'nothing ran')
+  assert.deepEqual([lastDone(ov, 'c1').req, lastDone(ov, 'c1').reason], [2, 'gone'])
 })

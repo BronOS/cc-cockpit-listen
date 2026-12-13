@@ -279,7 +279,7 @@ test('analysis: names: evidence by index; the clue must hold the name, the label
         { label: 'Speaker 2', name: 'Lena', clue: 0 }, // kept: the name in the line, Speaker 2 answers next
         { label: 'Speaker 2', name: 'Lena', clue: 1 }, // the answering line is not the clue: dropped
         { label: 'Speaker 2', name: 'Лена', clue: 2 }, // an inflected form within 3 lines: kept
-        { label: 'Speaker 2', name: 'Lenka', clue: 0 }, // a third for Speaker 2: dropped
+        { label: 'Speaker 2', name: 'Lenka', clue: 0 }, // not in the clue line: dropped
         { label: 'Speaker 4', name: 'Lena', clue: 3 }, // "Helena" is not "Lena": dropped
         { label: 'Speaker 1', name: 'Sam', clue: 5 }, // Speaker 1 is confirmed already: dropped
         { label: 'Speaker 3', name: 'Tomas', clue: 7 }, // rejected by the person: dropped
@@ -360,7 +360,7 @@ test('analysis: run: the failure states: an error answer, a bad answer, no resul
   x = await runWith(f, () => ({ out: envelope(GOOD()) }))
   assert.deepEqual([x.r.ok, x.r.busy, x.processes.calls.length], [false, true, 0])
   assert.ok(x.logs.includes('pass busy'))
-  K.releasePass(f.home, f.dir, id)
+  K.releasePass(id)
   // Cancel (or a plugin reload): killed, nothing written, the lock released.
   const ac = new AbortController()
   const p = runWith(f, () => ({ hang: true }), { signal: ac.signal })
@@ -465,4 +465,75 @@ test('analysis: a flag counts only as a whole word in claude --help', { timeout:
   assert.equal(r.ok, false)
   assert.match(r.message, /--tools, --effort/)
   assert.equal(processes.calls.length, 0)
+})
+
+test('analysis: names: punctuation is stripped before the words are compared; a one-letter word never holds alone', { timeout: 5000 }, () => {
+  assert.equal(AN.nameInLine("O'Brien", "Thanks O'Brien."), true)
+  assert.equal(AN.nameInLine("O'Brien", 'Oh, Brian is late'), false)
+  assert.equal(AN.nameInLine('J. Smith', 'Just checking in'), false)
+  assert.equal(AN.nameInLine('J. Smith', 'Smith here'), true)
+  assert.equal(AN.nameInLine('J.', 'Just checking in'), false)
+  assert.equal(AN.nameInLine('Jean-Luc', 'Jean-Luc, go ahead'), true)
+  assert.equal(AN.nameInLine('Lena', '(Lena) agreed'), true)
+})
+
+test('analysis: names: near is within 3 lines or within 30 s, each alone; the first two per label are kept', { timeout: 5000 }, () => {
+  const rows = [
+    ['Me', 0, 2, 'Ruth and Lena, then Sam and Tomas.'], // 0: the clue of every proposal below
+    ['Speaker 1', 2, 60, 'A long answer.'], // 1
+    ['Me', 60, 61, 'a'], // 2
+    ['Speaker 2', 61, 62, 'b'], // 3: 3 lines from the clue, 59 s away: near by lines
+    ['Speaker 3', 62, 63, 'c'], // 4: 4 lines and 60 s away: not near
+    ['Speaker 3', 63, 64, 'd'], // 5
+  ]
+  const many = []
+  for (let k = 0; k < 40; k++) many.push(['Me', 2 + k * 0.5, 2.5 + k * 0.5, 'filler ' + k])
+  const rows2 = [['Me', 0, 2, 'Ruth and Lena, then Sam and Tomas.'], ...many, ['Speaker 4', 32, 33, 'e'], ['Speaker 5', 32.5, 34, 'f']]
+  const f = setup({ rows })
+  const v = AN.validate({ title: 't', names: [{ label: 'Speaker 1', name: 'Ruth', clue: 0 }, { label: 'Speaker 2', name: 'Lena', clue: 0 }, { label: 'Speaker 3', name: 'Sam', clue: 0 }] }, AN.context(f.dir))
+  assert.deepEqual(v.names.map((n) => [n.label, n.name]), [['Speaker 1', 'Ruth'], ['Speaker 2', 'Lena']])
+  // Near by time alone: 41 lines away, the gap exactly 30 s (kept) and 30.5 s (dropped).
+  const g = setup({ rows: rows2 })
+  const w = AN.validate({ title: 't', names: [{ label: 'Speaker 4', name: 'Tomas', clue: 0 }, { label: 'Speaker 5', name: 'Sam', clue: 0 }] }, AN.context(g.dir))
+  assert.deepEqual(w.names.map((n) => [n.label, n.name]), [['Speaker 4', 'Tomas']])
+  // Two per label: a third holding proposal for the same label is dropped, the first two kept in Claude's order.
+  const x = AN.validate({ title: 't', names: [{ label: 'Speaker 1', name: 'Sam', clue: 0 }, { label: 'Speaker 1', name: 'Ruth', clue: 0 }, { label: 'Speaker 1', name: 'Tomas', clue: 0 }] }, AN.context(f.dir))
+  assert.deepEqual(x.names.map((n) => n.name), ['Sam', 'Ruth'])
+  assert.equal(x.dropped, 1)
+})
+
+test('analysis: a text cut at its cap never cuts a character in half', { timeout: 5000 }, () => {
+  const f = setup()
+  const smile = String.fromCodePoint(0x1f600)
+  const v = AN.validate({ title: 'a'.repeat(118) + smile + 'b', summary: 's'.repeat(3998) + smile + 'tail' }, AN.context(f.dir))
+  assert.ok(v.analysis.title.isWellFormed())
+  assert.ok(v.analysis.summary.isWellFormed())
+  assert.ok(v.analysis.title.endsWith('…'))
+})
+
+test('analysis: read keeps a stale analysis\'s item past the transcript\'s end, placed by time with no line', { timeout: 5000 }, async () => {
+  const f = setup()
+  const { r } = await runWith(f, () => ({ out: envelope(GOOD()) }))
+  assert.equal(r.ok, true)
+  const a = JSON.parse(f.read('analysis.json'))
+  a.pass = 'ffffffffffffffff' // written for an earlier pass
+  a.topics.push({ t: 12, line: 500, title: 'Past the new end' })
+  fs.writeFileSync(path.join(f.dir, 'analysis.json'), JSON.stringify(a))
+  const back = AN.read(f.dir, f.pass)
+  assert.equal(back.stale, true)
+  assert.deepEqual(back.analysis.topics.find((x) => x.title === 'Past the new end'), { t: 12, line: null, title: 'Past the new end' })
+})
+
+test('analysis: summary.md carries no reference link and no bare URL either', { timeout: 5000 }, async () => {
+  const f = setup()
+  const g = GOOD()
+  g.summary = 'See [the doc][ref] and https://example.invalid/x or www.example.invalid.\n\n[ref]: https://example.invalid/track'
+  const { r } = await runWith(f, () => ({ out: envelope(g) }))
+  assert.equal(r.ok, true)
+  const md = f.read('summary.md')
+  assert.doesNotMatch(md, /\]\[/)
+  assert.doesNotMatch(md, /\]:/)
+  assert.doesNotMatch(md, /https?:\/\//)
+  assert.doesNotMatch(md, /www\./)
+  assert.match(md, /example\.invalid/)
 })

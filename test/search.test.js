@@ -26,7 +26,7 @@ function meeting(root, name, { rows, draft, analysis, names } = {}) {
   if (rows) N.relabel(dir, {})
   if (analysis) {
     const pass = analysis.pass || N.view(dir, {}).pass
-    fs.writeFileSync(path.join(dir, 'analysis.json'), JSON.stringify({ version: 1, pass, at: 1, model: 'sonnet', effort: 'medium', instructions: '', costUsd: 0, title: analysis.title, summary: '', dropped: 0, topics: analysis.topics || [], decisions: [], actions: [], extra: [] }))
+    fs.writeFileSync(path.join(dir, 'analysis.json'), JSON.stringify({ version: 1, pass, at: 1, model: 'sonnet', effort: 'medium', instructions: '', costUsd: 0, title: analysis.title, summary: '', dropped: 0, topics: analysis.topics || [], decisions: [], actions: analysis.actions || [], extra: [] }))
   }
   return dir
 }
@@ -184,4 +184,43 @@ test('meetings: readDraft: the live draft by position, bad lines skipped', { tim
     ],
   })
   assert.equal(M.readDraft(path.join(root, 'nowhere')), null)
+})
+
+test('search: action items are hits too, with their time', { timeout: 5000 }, async () => {
+  const root = folder()
+  meeting(root, '2026-12-01_090000', { rows: [['Speaker 1', 0, 'hello'], ['Speaker 2', 20, 'the money part']], analysis: { title: 'Weekly', actions: [{ t: 20, line: 1, text: 'Send the invoice to Atlas', who: null, due: '' }] } })
+  const r = await S.create().query(root, 'invoice')
+  assert.deepEqual(r.hits.map((h) => h.rows.map((x) => [x.i, x.t, x.text, x.marks])), [[[null, 20, 'Send the invoice to Atlas', [[9, 16]]]]])
+})
+
+test('search: a line hidden as the call\'s echo on the microphone is not a hit', { timeout: 5000 }, async () => {
+  const root = folder()
+  const dir = meeting(root, '2026-12-01_090000', { rows: [['Speaker 1', 0, 'the budget is fine'], ['Me', 0.2, 'the budget is fine'], ['Me', 8, 'my budget note']] })
+  const s = S.create()
+  assert.deepEqual((await s.query(root, 'budget')).hits[0].rows.map((x) => [x.i, x.speaker]), [[0, 'Speaker 1'], [1, 'Me'], [2, 'Me']])
+  // The person marks line 1 as the call heard by the microphone: it leaves the results (the cache sees names.json).
+  fs.writeFileSync(path.join(dir, 'names.json'), JSON.stringify({ suggested: [], confirmed: {}, lines: { 1: 'echo' } }))
+  N.relabel(dir, {})
+  assert.deepEqual((await s.query(root, 'budget')).hits[0].rows.map((x) => [x.i, x.speaker]), [[0, 'Speaker 1'], [2, 'Me']])
+})
+
+test('fold: a final sigma folds as sigma, so a query matches it however it was typed', { timeout: 5000 }, () => {
+  const words = (q) => F.queryWords(q)
+  for (const q of ['ΔΡΟΜΟΣ', 'δρομος', 'δρομοσ', 'δρόμος']) assert.ok(F.matchText('Ο ΔΡΟΜΟΣ ΕΙΝΑΙ', '', words(q)), q)
+  assert.ok(F.matchText('ο δρόμος', '', words('ΔΡΟΜΟΣ')))
+})
+
+test('search: a snippet never cuts a character in half (an emoji is two code units)', { timeout: 5000 }, async () => {
+  const smile = String.fromCodePoint(0x1f600)
+  const root = folder()
+  meeting(root, '2026-12-01_090000', { rows: [['Speaker 1', 0, smile.repeat(400) + ' needle ' + smile.repeat(400)]] })
+  const row = (await S.create().query(root, 'needle')).hits[0].rows[0]
+  assert.ok(row.text.isWellFormed(), 'no lone surrogate')
+  assert.equal(row.text.slice(row.marks[0][0], row.marks[0][1]), 'needle')
+  for (let k = 1; k < 4; k++) {
+    const t = smile.repeat(k) + 'x' + smile.repeat(300) + ' needle'
+    const sn = S.snippet(t, [[t.length - 6, t.length]])
+    assert.ok(sn.text.isWellFormed())
+    assert.equal(sn.text.slice(sn.marks[0][0], sn.marks[0][1]), 'needle')
+  }
 })

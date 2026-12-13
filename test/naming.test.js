@@ -403,3 +403,74 @@ test('naming: an op asked for its snapshot takes it under its locks, so Undo kee
   assert.equal(N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Tomas' }).snap, undefined)
   assert.equal(N.confirm(f.dir, { ...f.o({ pass: 'ffffffffffffffff' }), label: 'Speaker 3', name: 'Sam', snap: true }).snap, undefined)
 })
+
+test('naming: a tick replaces the automatic sample of its own label only, not the person\'s other labels', { timeout: 5000 }, () => {
+  const f = setup()
+  // The recorder split one person into two labels; the person names both Ruth.
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Ruth' })
+  const means = () => f.samplesOf('Ruth').filter((s) => s.start === undefined).map((s) => s.label).sort()
+  assert.deepEqual(means(), ['Speaker 1', 'Speaker 3'])
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: true }).ok, true)
+  assert.deepEqual(means(), ['Speaker 3'], 'Speaker 3\'s mean stays')
+  // Confirming Speaker 3 again keeps its mean: the ticks are Speaker 1's.
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Ruth' })
+  assert.deepEqual(means(), ['Speaker 3'])
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: false }).ok, true)
+  assert.deepEqual(means(), ['Speaker 1', 'Speaker 3'])
+})
+
+test('naming: a clip of exactly 5 s is long enough however its times add up', { timeout: 5000 }, () => {
+  const rows = [['Me', 0, 3.2, null, 'Hi'], ['Speaker 1', 3.2, 8.2, of.ruth, 'Five seconds, in floating point just under']]
+  assert.ok(rows[1][2] - rows[1][1] < 5, 'the float difference is just under 5')
+  const f = setup({ rows })
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  assert.deepEqual(pick(N.tick(f.dir, { ...f.o(), index: 1, on: true })), { ok: true, count: 1 })
+})
+
+test('naming: over the 30-sample cap, Confirm and tick say a sample was not kept', { timeout: 5000 }, () => {
+  // Ruth already has 30 samples from meetings newer than this one: a sample from here would be the first dropped.
+  const newer = Array.from({ length: 30 }, (_, k) => ({ meeting: '2026-12-1' + (k % 10) + '_09000' + (k % 10), label: 'Speaker 1', seconds: 10, at: k, voiceprint: of.ruth }))
+  const f = setup({ people: [{ name: 'Ruth', samples: newer }] })
+  const before = fs.readFileSync(f.voicesFile, 'utf8')
+  const c = N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  assert.deepEqual([c.ok, c.sample, c.full], [true, false, true])
+  assert.equal(f.samplesOf('Ruth').filter((s) => s.meeting === M).length, 0)
+  const t = N.tick(f.dir, { ...f.o(), index: 1, on: true })
+  assert.deepEqual([t.ok, t.reason], [false, 'limit'])
+  assert.match(t.message, /30/)
+  assert.equal(f.samplesOf('Ruth').length, 30)
+  assert.ok(before.length > 0)
+})
+
+test('naming: Forget all waits out a voices lock for a moment instead of answering busy at once', { timeout: 8000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  // Another host's voices lock that goes stale in about 300 ms.
+  const p = K.lockPath(f.home, 'voices', f.folder)
+  fs.mkdirSync(p, { recursive: true })
+  fs.writeFileSync(path.join(p, '0'), JSON.stringify({ id: 'other', pid: 999999, at: 0 }))
+  const t = new Date(Date.now() - K.EDIT_STALE_MS + 300)
+  fs.utimesSync(path.join(p, '0'), t, t)
+  const r = N.forgetAll(f.voicesFile, { home: f.home })
+  assert.equal(r.ok, true)
+  assert.equal(fs.existsSync(f.voicesFile), false)
+})
+
+test('naming: names.json written for another pass is not applied to this one (the reset after a pass could not run)', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  assert.equal(JSON.parse(f.names()).pass, f.pass, 'names.json carries its pass')
+  // Transcribe again: a new transcript (another pass), and the reset (afterPass) never ran.
+  const t = JSON.parse(fs.readFileSync(path.join(f.dir, 'transcript.json'), 'utf8'))
+  t[1].text = 'Ruth here, the quote is late, said again'
+  fs.writeFileSync(path.join(f.dir, 'transcript.json'), JSON.stringify(t))
+  const v = N.view(f.dir, { voicesFile: f.voicesFile })
+  assert.notEqual(v.pass, f.pass)
+  assert.equal(v.labels.find((l) => l.label === 'Speaker 1').source === 'confirmed', false, 'the old pass\'s name is not on the new label')
+  // An unmarked names.json (from before the mark) is still read.
+  const g = setup()
+  fs.writeFileSync(path.join(g.dir, 'names.json'), JSON.stringify({ suggested: [], confirmed: { 'Speaker 1': 'Ruth' } }))
+  N.relabel(g.dir, { voicesFile: g.voicesFile })
+  assert.equal(N.view(g.dir, { voicesFile: g.voicesFile }).labels.find((l) => l.label === 'Speaker 1').name, 'Ruth')
+})

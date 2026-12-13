@@ -672,3 +672,164 @@ test('while macOS asks for permissions ("starting", no recording.json yet) the s
   await f.panel({ type: 'stop' }, 'desktop', 'owner')
   assert.ok(fs.existsSync(path.join([...f.h.mine][0], 'stop')))
 })
+
+const K = require('../lib/lock')
+const lastState = (ov, copy = 'c1') => ov.to(copy).filter((m) => m.type === 'cc-kit.state').pop().state
+const lastPrep = (ov, copy = 'c1') => ov.to(copy).filter((m) => m.type === 'listen.prep' || m.type === 'cc-kit.state').map((m) => (m.type === 'listen.prep' ? m.prep : m.state.prep)).pop()
+const OWNER_C1 = { view: 'desktop', access: 'owner', copy: 'c1' }
+const ticks = async (h, n = 5) => {
+  for (let i = 0; i < n; i++) await h.tick()
+}
+
+test("host: another window's pass shows here as running, refuses a second, and its end updates the window", async () => {
+  const f = setup()
+  const name = '2026-12-02_090000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 12)
+  const held = K.takePass(f.home, dir)
+  assert.ok(held, 'the other window holds the pass')
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  ov.connect(OWNER_C1)
+  await settle()
+  assert.equal(lastPrep(ov).state, 'running')
+  await f.panel({ type: 'meetings' }, 'desktop', 'owner')
+  assert.equal(f.postsTo('desktop').filter((m) => m.type === 'meetings').pop().list[0].prepared, 'running')
+  await f.panel({ type: 'prepare', name }, 'desktop', 'owner')
+  assert.match(f.postsTo('desktop').pop().text, /another window/)
+  K.releasePass(held)
+  await ticks(f.h, 1)
+  assert.equal(lastPrep(ov).state, 'none', 'the other window ended: Prepare shows again')
+})
+
+test('host: the automatic run waits for a pass still running, then runs once', async () => {
+  let release
+  const AN = fakeAnalysis({
+    runs: [() => new Promise((r) => (release = () => r({ ok: false, stale: true, message: 'transcribed again' }))), { ok: true, analysis: {}, dropped: 0 }],
+  })
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 12) }))
+  const f = setup({ processes: procs, deps: { AN } })
+  const name = '2026-12-01_100000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 12)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'prepare', name }, 'desktop', 'owner') // the old pass
+  f.ctx.settings.project.autoPrepare = true
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await settle()
+  assert.equal(AN.calls.length, 1, 'not while the old one runs')
+  release()
+  await until(() => AN.calls.length === 2 && !f.h.passes.size)
+  await settle()
+  assert.equal(AN.calls.length, 2, 'once')
+})
+
+test('host: the automatic run is retried once only', async () => {
+  const noResult = { ok: false, noResult: true, message: 'exit 1, no result' }
+  const AN = fakeAnalysis({ runs: [noResult, noResult, { ok: true, analysis: {}, dropped: 0 }] })
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 12) }))
+  const f = setup({ processes: procs, deps: { AN } })
+  f.ctx.settings.project.autoPrepare = true
+  const name = '2026-12-01_100000'
+  const dir = path.join(f.meetings, name)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await until(() => AN.calls.length === 2 && !f.h.passes.size)
+  await settle()
+  assert.equal(AN.calls.length, 2)
+  await f.panel({ type: 'meetings' }, 'desktop', 'owner')
+  assert.equal(f.postsTo('desktop').filter((m) => m.type === 'meetings').pop().list[0].prepared, 'failed')
+})
+
+test("host: an answer not saved for another window's long edit is a failure with its reason; Transcribe again clears a failure", async () => {
+  const AN = fakeAnalysis({ runs: [{ ok: false, busy: true, message: K.BUSY_TEXT }] })
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 12) }))
+  const f = setup({ processes: procs, deps: { AN } })
+  const name = '2026-12-02_090000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 12)
+  await f.panel({ type: 'prepare', name }, 'desktop', 'owner')
+  await until(() => !f.h.passes.size)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  ov.connect(OWNER_C1)
+  await settle()
+  const prep = lastPrep(ov)
+  assert.equal(prep.state, 'failed')
+  assert.match(prep.message, /another window/)
+  // A new transcript: the old failure is about a transcript that is gone.
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await until(() => f.postsTo('desktop').some((m) => m.type === 'meetings' && m.list[0] && m.list[0].prepared !== 'failed'))
+  await f.panel({ type: 'meetings' }, 'desktop', 'owner')
+  assert.notEqual(f.postsTo('desktop').filter((m) => m.type === 'meetings').pop().list[0].prepared, 'failed')
+})
+
+test("host: names and voices changed elsewhere reach an open window, from the moment it opened", async () => {
+  const N0 = require('../lib/naming')
+  let views = 0
+  const N = { ...N0, view: (...a) => (views++, N0.view(...a)) }
+  const f = setup({ deps: { N } })
+  f.ctx.settings.project.recogniseVoices = true
+  const name = '2026-12-02_090000'
+  const dir = path.join(f.meetings, name)
+  meeting(dir, 4)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  // Another window names a speaker before this host's first look: still seen.
+  const before = views
+  fs.writeFileSync(path.join(dir, 'names.json'), JSON.stringify({ version: 1, labels: {}, lines: {} }))
+  await ticks(f.h)
+  assert.ok(views > before, 'names.json changed after the window opened')
+  // A tick in another window changes only voices.json.
+  const mid = views
+  fs.writeFileSync(path.join(f.meetings, 'voices.json'), JSON.stringify({ version: 1, people: [] }))
+  await ticks(f.h)
+  assert.ok(views > mid, 'voices.json changed')
+})
+
+test('host: a settings change reaches the open windows', async () => {
+  const f = setup()
+  const name = '2026-12-02_090000'
+  meeting(path.join(f.meetings, name), 4)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  ov.connect(OWNER_C1)
+  await settle()
+  assert.equal(lastPrep(ov).model, 'sonnet')
+  f.settingsChanged({ prepareModel: 'opus', prepareEffort: 'high' })
+  assert.deepEqual([lastPrep(ov).model, lastPrep(ov).effort], ['opus', 'high'])
+})
+
+test('host: Forget all voices refused (another window holds the voices) says so and claims nothing', async () => {
+  const logs = []
+  const N0 = require('../lib/naming')
+  const N = { ...N0, forgetAll: () => ({ ok: false, busy: true, message: K.BUSY_TEXT }) }
+  const f = setup({ logs, deps: { N } })
+  const pg = f.openPage()
+  await pg.send({ type: 'ready' })
+  await pg.send({ type: 'forgetVoices' })
+  assert.equal(pg.posted.filter((m) => m.type === 'refused').pop().reason, K.BUSY_TEXT)
+  assert.ok(!logs.some((l) => /forgot all voices/.test(l)))
+})
+
+test("host: a log line names an error's code, never its message (a path with a space in it)", async () => {
+  const logs = []
+  const err = () => Object.assign(new Error("EACCES: permission denied, open '/Users/sam smith/My Meetings/voices.json'"), { code: 'EACCES', syscall: 'open' })
+  const N0 = require('../lib/naming')
+  let views = 0
+  const N = { ...N0, forgetAll: () => { throw err() }, view: (...a) => { if (++views > 1) throw err(); return N0.view(...a) } }
+  const f = setup({ logs, deps: { N } })
+  const name = '2026-12-02_090000'
+  meeting(path.join(f.meetings, name), 4)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  await f.ccc(['names', name, '-'], { stdin: JSON.stringify([{ label: 'Speaker 2', name: 'Lena', quote: 'Line 1 about the budget.', time: 12 }]) })
+  const pg = f.openPage()
+  await pg.send({ type: 'ready' })
+  await pg.send({ type: 'forgetVoices' })
+  const errs = logs.filter((l) => /EACCES/.test(l))
+  assert.ok(errs.length >= 2, JSON.stringify(logs))
+  for (const l of logs) assert.doesNotMatch(l, /smith|My Meetings|permission denied/, l)
+})
