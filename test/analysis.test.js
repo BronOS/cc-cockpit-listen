@@ -537,3 +537,38 @@ test('analysis: summary.md carries no reference link and no bare URL either', { 
   assert.doesNotMatch(md, /www\./)
   assert.match(md, /example\.invalid/)
 })
+
+test('analysis: run: the proposals are kept for the pass they were made for, even when a Transcribe again lands during the writes', { timeout: 10000 }, async () => {
+  AN._resetFlagCache()
+  const f = setup()
+  // The same speakers, other words: a new pass whose labels the old proposals would fit.
+  const again = ROWS.map(([speaker, start, end, text]) => ({ speaker, start, end, text: text + ' (again)' }))
+  let swapped = false
+  const { r } = await runWith(f, () => ({ out: envelope(GOOD()) }), {
+    hooks: {
+      beforeWrite() {
+        fs.writeFileSync(path.join(f.dir, 'transcript.json'), JSON.stringify(again))
+        swapped = true
+      },
+    },
+  })
+  assert.equal(swapped, true)
+  assert.equal(r.ok, true)
+  const v = N.view(f.dir, {})
+  assert.notEqual(v.pass, f.pass)
+  // Lena was proposed from the old pass's line 0: never shown as a proposal of the new pass.
+  assert.deepEqual(v.suggested, [])
+  // The analysis is the old pass's, so it reads as stale.
+  assert.equal(AN.read(f.dir, v.pass).stale, true)
+})
+
+test('analysis: summary.md carries no e-mail autolink', { timeout: 5000 }, async () => {
+  const f = setup()
+  const g = GOOD()
+  g.summary = 'Write to sam.lee@example.invalid or mailto:ruth@example.invalid about it.'
+  const { r } = await runWith(f, () => ({ out: envelope(g) }))
+  assert.equal(r.ok, true)
+  const md = f.read('summary.md')
+  assert.doesNotMatch(md, /[^\\]@/)
+  assert.match(md, /sam\.lee\\@example\.invalid/)
+})
