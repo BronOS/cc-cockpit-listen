@@ -250,6 +250,7 @@
       const v = view()
       topics = Rail.placeTopics(st && st.analysis, lines(), logic.lineAt)
       rows.render(lines().map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf)), { audio: hasAudio(), headings: topics })
+      topicsBtn.hidden = !topics.length // no analysis yet: the rail's narrow menu would be empty
       if (st && st.draft && !v) setClass(col, 'draft', true)
       markNotes()
       runSearch(false)
@@ -499,12 +500,18 @@
       }
       menu = m
       doc.body.appendChild(m)
+      placeMenu(m, anchor)
+      return m
+    }
+    function placeMenu(m, anchor) {
       const r = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null
       if (r) {
+        // Below the anchor, or above it when the menu would leave the window (a line near the bottom).
+        const h = m.offsetHeight || 0
+        const vh = win.innerHeight || 800
         m.style.left = Math.max(8, Math.min((win.innerWidth || 1000) - 240, r.left)) + 'px'
-        m.style.top = r.bottom + 4 + 'px'
+        m.style.top = (r.bottom + 4 + h + 8 <= vh ? r.bottom + 4 : Math.max(8, r.top - h - 4)) + 'px'
       }
-      return m
     }
     /** A question asked in the page (the sandbox has no confirm()): no default button, Cancel first. */
     function ask_(text, yes, run, anchor) {
@@ -568,6 +575,7 @@
       if (!m.childNodes.length) m.appendChild(el(doc, 'p', { class: 'subtle small' }, which === 'topics' ? 'No topics yet: Prepare with Claude makes them.' : 'No speakers.'))
       menu = m
       doc.body.appendChild(m)
+      placeMenu(m, anchor)
       m.addEventListener('click', (e) => {
         if (e.target && e.target.closest && e.target.closest('button')) later(() => { if (menu === m) closeMenus() }, 0)
       })

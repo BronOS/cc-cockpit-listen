@@ -44,6 +44,8 @@
     if (!view.recognise) return 'Clips to listen to. Voices are not kept (Settings › This Project › Listen › Recognise voices).'
     if (!view.measured) return 'Clips to listen to. This meeting has no voiceprints: Transcribe again to pick voice samples.'
     const l = labelRow(view, label)
+    // A suggestion is not a name: say it once here rather than beside every clip.
+    if (!l || !l.name) return 'Clips, longest first. Name this speaker to pick clean ones as voice samples.'
     const picked = ((view.clips && view.clips[label]) || []).filter((c) => c.ticked).length
     return 'Clips, longest first. Tick up to ' + MAX_TICKS + ' clean ones as ' + (l && l.name ? l.name + '\'s' : 'this voice\'s') + ' samples · ' + picked + ' of ' + MAX_TICKS + ' picked' + (picked ? '' : ' (none ticked: the whole speaker is used)')
   }
@@ -220,7 +222,7 @@
             const cb = el(doc, 'input', { type: 'checkbox', disabled: ts.can ? null : true })
             cb.checked = !!c.ticked
             cb.addEventListener('change', () => on.tick && on.tick({ index: c.i, on: !!cb.checked }))
-            tick = el(doc, 'label', { title: ts.title || null }, cb, ts.can || c.ticked ? 'Use as sample' : ts.why ? ts.why : 'Use as sample')
+            tick = el(doc, 'label', { title: ts.title || null }, cb, ts.why === 'no voiceprint' && !c.ticked ? ts.why : 'Use as sample')
           }
           const row = el(doc, 'div', { class: 'clip' + (x.playing === c.i ? ' playing' : ''), 'data-i': c.i },
             btn(doc, '▶', 'cc-icon', () => on.playClip && on.playClip(c.i), { title: 'Play this clip (pauses the meeting)', 'aria-label': 'Play the clip at ' + mmss(c.start) }),
