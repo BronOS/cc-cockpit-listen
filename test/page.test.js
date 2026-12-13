@@ -194,8 +194,17 @@ test('page: search, every word, folded, hides nothing', T_OPTS, () => {
   r = L.searchHits(lines, null, topics, 'ruth late')
   assert.deepEqual(r.lines.map((h) => h.i), [3], "the speaker's shown name counts")
   assert.deepEqual(r.lines[0].ranges, [[13, 17]])
-  r = L.searchHits(lines, { 'Speaker 3': 'Lena' }, topics, 'lena')
-  assert.deepEqual(r.lines.map((h) => h.i), [2], 'names given by label win over line.speaker')
+  // The name each line shows: a line moved to another speaker is searched under that name, not its label's.
+  const moved = lines.map((l) => (l.i === 3 ? { ...l, speaker: 'Tomas' } : l))
+  assert.deepEqual(L.searchHits(moved, null, topics, 'tomas late').lines.map((h) => h.i), [3])
+  assert.deepEqual(L.searchHits(moved, null, topics, 'ruth').lines.map((h) => h.i), [1], 'not under the label\'s other name')
+  // The page's own row names (a left line shows its label, "Speaker 2?"), one per line.
+  const byLine = (l) => (l.i === 1 ? 'Jan' : l.speaker)
+  assert.deepEqual(L.searchHits(lines, byLine, topics, 'jan budget').lines.map((h) => h.i), [1], 'a function gives the shown name per line')
+  assert.deepEqual(L.searchHits(lines, { 1: 'Jan' }, topics, 'jan budget').lines.map((h) => h.i), [1], 'an object by line index')
+  const labelMap = { 'Speaker 2': 'Pia' } // keyed by label: not a row's name, so each line keeps its own
+  assert.deepEqual(L.searchHits(moved, labelMap, topics, 'pia').lines.map((h) => h.i), [])
+  assert.deepEqual(L.foldFilter(lines, 'Jan', byLine), [{ fold: [0, 0], n: 1 }, { show: 1 }, { fold: [2, 3], n: 2 }], 'the filter by the same names')
   r = L.searchHits(lines, null, topics, '   ')
   assert.deepEqual([r.count, r.lines.length, r.topics.length], [0, 0, 0])
   // Search hides nothing: lines folded away by the speaker filter are still searched and counted.
@@ -463,8 +472,10 @@ function fakeSession(audio = { ok: true, rate: 16000, seconds: 95, parts: 10, ga
 
 const pcm = (seconds, rate = 16000) => Buffer.alloc(Math.round(seconds * rate) * 2).toString('base64')
 const partFor = (a, audio, over = {}) => {
-  const len = Math.min(10, audio.seconds - a.index * 10)
-  return { type: 'listen.part', epoch: a.epoch, index: a.index, rate: audio.rate, data: pcm(len, audio.rate), last: (a.index + 1) * 10 >= audio.seconds, ...over }
+  const seconds = audio.hostSeconds || audio.seconds // the file as the host reads it now
+  if (a.index * 10 >= seconds) return { type: 'listen.part', epoch: a.epoch, index: a.index, error: 'range', message: 'Past the end.' }
+  const len = Math.min(10, seconds - a.index * 10)
+  return { type: 'listen.part', epoch: a.epoch, index: a.index, rate: audio.rate, data: pcm(len, audio.rate), last: (a.index + 1) * 10 >= seconds, ...over }
 }
 
 function playerRig(audio) {
@@ -476,11 +487,24 @@ function playerRig(audio) {
   const errors = []
   p.on('error', (x) => errors.push(x))
   let inFlight = 0
+  let rateErrors = 0
+  const hostAsks = []
   sess.onAsk = (a) => {
     if (a.kind !== 'play') return
     const open = sess.asked.filter((x) => x.kind === 'play' && !x.answered && x.epoch === a.epoch).length
     inFlight = Math.max(inFlight, open)
-    if (sess.auto) ar.timers.setTimeout(() => answer((x) => x === a), 50)
+    if (!sess.auto) return
+    // The host's cap as lib/window.js keeps it: at most 30 part asks per copy in any 10 s, past it a 'rate' error.
+    // Counted as rateOk counts: only the asks it let through, over the last 10 s.
+    const t = ar.clock.t
+    const recent = hostAsks.filter((x) => t - x < 10)
+    if (recent.length >= 30) {
+      rateErrors++
+      ar.timers.setTimeout(() => answer((x) => x === a, { error: 'rate', data: undefined, rate: undefined }), 5)
+      return
+    }
+    hostAsks.push(t)
+    ar.timers.setTimeout(() => answer((x) => x === a), sess.delay || 50)
   }
   const answer = (filter = () => true, over) => {
     const pending = sess.asked.filter((a) => a.kind === 'play' && !a.answered && filter(a))
@@ -490,45 +514,155 @@ function playerRig(audio) {
     }
     return pending.length
   }
-  return { ar, sess, p, states, errors, answer, plays: () => sess.asked.filter((a) => a.kind === 'play'), maxInFlight: () => inFlight }
+  return { ar, sess, p, states, errors, answer, plays: () => sess.asked.filter((a) => a.kind === 'play'), maxInFlight: () => inFlight, rateErrors: () => rateErrors }
 }
 
-test('page: player queue (three ahead at most, back to back, n+3 on each end, at the recording rate)', T_OPTS, () => {
+test('page: player queue (the part needed first, two ahead once it plays, back to back, at the recording rate)', T_OPTS, () => {
   const { ar, p, sess, answer, plays, maxInFlight } = playerRig()
   assert.equal(p.state().play, 'paused')
   p.play(0)
   assert.equal(ar.made.length, 1, 'the context is made inside the call (the gesture)')
   assert.equal(ar.ctx().sampleRate, 16000)
   assert.ok(ar.ctx().resumed >= 1)
-  assert.deepEqual(plays().map((a) => a.index), [0, 1, 2])
+  assert.deepEqual(plays().map((a) => a.index), [0], 'only the part needed now: a person skipping asks one part per stop')
   assert.equal(p.state().play, 'loading')
   answer()
   assert.equal(p.state().play, 'playing')
+  ar.advanceTo(0.9)
+  assert.deepEqual(plays().map((a) => a.index), [0], 'nothing ahead before a second of sound')
+  ar.advanceTo(1.3)
+  assert.deepEqual(plays().map((a) => a.index), [0, 1, 2], 'then two parts ahead (20 s)')
+  answer()
   const starts = ar.ctx().sources.map((s) => s.when)
-  assert.equal(starts.length, 3)
   assert.ok(Math.abs(starts[1] - starts[0] - 10) < 1e-9 && Math.abs(starts[2] - starts[1] - 10) < 1e-9, 'back to back')
-  ar.advanceTo(starts[0] + 10.001)
-  assert.deepEqual(plays().map((a) => a.index), [0, 1, 2, 3], 'part 0 ended: ask part 3')
-  // The rest of the meeting with a host that answers 50 ms after each ask.
+  ar.advanceTo(starts[0] + 10.3)
+  assert.deepEqual(plays().map((a) => a.index), [0, 1, 2, 3], 'part 0 ended: part 3 asked')
   sess.auto = true
   answer()
   ar.advanceTo(200)
   assert.equal(p.state().play, 'paused', 'the last part ended')
   assert.ok(Math.abs(p.position() - 95) < 0.1)
   assert.deepEqual(plays().map((a) => a.index), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 'each part asked once, never past the last')
-  assert.ok(maxInFlight() <= 3)
+  assert.ok(maxInFlight() <= 2, 'never more than two asks awaited')
   assert.equal(p.state().underruns, 0)
   const ends = ar.ctx().sources.map((s) => [s.when, s.when + s.buffer.duration - s.off])
   for (let k = 1; k < ends.length; k++) assert.ok(Math.abs(ends[k][0] - ends[k - 1][1]) < 1e-9, 'no gap and no overlap at any join')
-  // From the end, play starts again at 0.
   p.play()
-  assert.equal(plays().slice(-3)[0].index, 0)
+  assert.equal(plays().pop().index, 0, 'play from the end starts again at 0')
 })
 
-test('page: player position, the line, an offset inside the first part, output latency', T_OPTS, () => {
+test('page: player, a first part with under 3 s left asks the next at once', T_OPTS, () => {
+  const { p, plays } = playerRig()
+  p.play(8)
+  assert.deepEqual(plays().map((a) => a.index), [0, 1])
+  const q = playerRig()
+  q.p.play(6.9)
+  assert.deepEqual(q.plays().map((a) => a.index), [0])
+})
+
+test('page: player, a slow host never has more than two asks awaited, none asked twice', T_OPTS, () => {
+  const { ar, p, sess, plays, maxInFlight } = playerRig()
+  sess.auto = true
+  sess.delay = 2500 // inside the stall time, but slow
+  p.play(0)
+  ar.advanceTo(200)
+  assert.equal(p.state().play, 'paused', 'played to the end')
+  assert.ok(Math.abs(p.position() - 95) < 0.1)
+  assert.ok(maxInFlight() <= 2, 'at most two awaited at any ask: ' + maxInFlight())
+  assert.equal(new Set(plays().map((a) => a.index)).size, plays().length, 'no part asked twice')
+})
+
+test('page: player, seeks are debounced (one ask when the scrubber rests)', T_OPTS, () => {
+  const { ar, p, plays, answer } = playerRig()
+  p.play(0)
+  answer()
+  const before = plays().length
+  for (const t of [20, 25, 30, 35, 40]) {
+    p.seek(t)
+    ar.advanceTo(ar.clock.t + 0.03)
+  }
+  assert.equal(plays().length, before, 'nothing asked while seeks keep coming')
+  assert.ok(Math.abs(p.position() - 40) < 1e-9, 'the position moves at once')
+  ar.advanceTo(ar.clock.t + 0.2)
+  assert.deepEqual(plays().slice(before).map((a) => a.index), [4], 'one ask, for where it rested')
+})
+
+test("page: player, a person skipping by keys never meets the host's cap", T_OPTS, () => {
+  const { ar, p, sess, plays, rateErrors, states } = playerRig({ ok: true, rate: 16000, seconds: 3600, parts: 360, gain: 1 })
+  sess.auto = true
+  p.play(0)
+  ar.advanceTo(2)
+  // Taps of Shift+→ / → as a person goes: just slower than the seek rest (160 ms) for 20 s, every 250 ms for 20 s,
+  // then every 400 ms for 20 s; each tap asks once the rest is over, so only the player's own budget keeps the count.
+  let t = 0
+  for (const [gap, n] of [[0.16, 125], [0.25, 80], [0.4, 50]]) {
+    for (let k = 0; k < n; k++) {
+      t += 5
+      p.seek(t)
+      ar.advanceTo(ar.clock.t + gap)
+    }
+  }
+  ar.advanceTo(ar.clock.t + 3)
+  assert.equal(rateErrors(), 0, 'the host never refused an ask for its rate')
+  assert.ok(!states.some((s) => s.play === 'stopped'), 'never stopped')
+  assert.equal(p.state().play, 'playing', 'plays where the person stopped skipping')
+  assert.ok(Math.abs(p.position() - (t + 3 - 0.05)) < 1.2, 'at the last place, ' + p.position() + ' vs ' + t)
+  assert.ok(plays().length < 200, 'fewer asks than seeks: ' + plays().length)
+})
+
+test('page: player, a growing recording plays on past the end it was opened with', T_OPTS, () => {
+  const audio = { ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1, hostSeconds: 55 }
+  const { ar, p, sess, plays } = playerRig(audio)
+  sess.auto = true
+  p.play(25)
+  ar.advanceTo(80)
+  assert.deepEqual(plays().map((a) => a.index), [2, 3, 4, 5], 'asked on until a part said last')
+  assert.equal(p.state().play, 'paused', 'ended at the last part, not stopped')
+  assert.ok(Math.abs(p.position() - 55) < 0.1)
+  // Past the end it was opened with, 'range' means the recording ends there: what is scheduled plays out, then paused.
+  const q = playerRig({ ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1 })
+  q.p.play(25)
+  q.answer((a) => a.index === 2, { last: false })
+  q.ar.advanceTo(1.3)
+  const a3 = q.plays().find((a) => a.index === 3)
+  assert.ok(a3, 'asked past the end it was opened with')
+  a3.answered = true
+  q.sess.emit('part', { type: 'listen.part', epoch: a3.epoch, index: 3, error: 'range', message: 'Past the end.' })
+  assert.equal(q.p.state().play, 'playing', 'the sound already scheduled plays out')
+  q.ar.advanceTo(8)
+  assert.equal(q.p.state().play, 'paused')
+  assert.ok(Math.abs(q.p.position() - 30) < 0.1)
+  assert.equal(q.errors.length, 0)
+  // Inside the end it was opened with, 'range' is a fault: Stopped, with a word.
+  const g = playerRig({ ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1, hostSeconds: 20 })
+  g.sess.auto = true
+  g.p.play(25)
+  g.ar.advanceTo(1)
+  assert.equal(g.p.state().play, 'stopped')
+  assert.match(g.p.state().message, /Stopped/)
+})
+
+test('page: player, the line lights at the played line, never the one before (output latency)', T_OPTS, () => {
+  const { ar, p, answer } = playerRig()
+  const seen = []
+  p.on('position', (x) => seen.push(x))
+  p.playLine(1) // starts at 4 s
+  answer()
+  const s0 = ar.ctx().sources[0]
+  ar.advanceTo(s0.when + 0.01)
+  assert.ok(p.position() >= 4, 'not before the line that plays: ' + p.position())
+  assert.equal(L.lineAt(viewOf(5).lines, p.position()), 1)
+  ar.advanceTo(s0.when + 0.26)
+  const after = seen.filter((x) => x.t >= 0 && seen.indexOf(x) > 0)
+  assert.ok(after.length >= 1)
+  assert.ok(after.every((x) => x.line === 1), JSON.stringify(after))
+  assert.ok(p.position() >= 4)
+})
+
+test('page: player position, an offset inside the first part, output latency', T_OPTS, () => {
   const { ar, p, answer, plays } = playerRig()
   p.play(13.5)
-  assert.deepEqual(plays().map((a) => a.index), [1, 2, 3])
+  assert.deepEqual(plays().map((a) => a.index), [1])
   answer()
   const first = ar.ctx().sources[0]
   assert.equal(first.off, 3.5)
@@ -541,37 +675,27 @@ test('page: player position, the line, an offset inside the first part, output l
   assert.equal(pos[pos.length - 1].line, L.lineAt(viewOf(5).lines, pos[pos.length - 1].t))
 })
 
-test('page: player epochs (a seek drops late parts)', T_OPTS, () => {
+test('page: player epochs (a seek drops late parts, even of an index it asks again)', T_OPTS, () => {
   const { ar, p, sess, answer, plays } = playerRig()
-  p.play(0)
+  p.play(10)
   const first = plays().slice()
-  p.seek(50)
-  ar.advanceTo(ar.clock.t + 0.2) // the seek's debounce
-  const second = plays().slice(3)
-  assert.deepEqual(second.map((a) => a.index), [5, 6, 7])
-  assert.ok(second[0].epoch > first[0].epoch)
-  for (const a of first) sess.emit('part', partFor(a, sess.state().audio))
-  assert.equal(ar.ctx().sources.length, 0, 'parts of the old epoch are dropped')
-  answer((a) => a.epoch === second[0].epoch)
-  assert.equal(ar.ctx().sources.length, 3)
-  assert.equal(ar.ctx().sources[0].off, 0)
-  // An old part of an index the new epoch asks too is not its answer (same index, other epoch).
+  assert.deepEqual(first.map((a) => a.index), [1])
   p.seek(15)
   ar.advanceTo(ar.clock.t + 0.2)
-  const third = plays().slice(6)
-  assert.deepEqual(third.map((a) => a.index), [1, 2, 3])
-  const n = ar.ctx().sources.length
-  sess.emit('part', partFor(first[1], sess.state().audio))
-  assert.equal(ar.ctx().sources.length, n, 'an old epoch\'s part 1 is dropped')
-  answer((a) => a.epoch === third[0].epoch)
-  assert.equal(ar.ctx().sources.length, n + 3)
-  assert.equal(ar.ctx().sources[n].off, 5)
+  const second = plays().filter((a) => a.epoch > first[0].epoch)
+  assert.deepEqual(second.map((a) => a.index), [1])
+  sess.emit('part', partFor(first[0], sess.state().audio))
+  assert.equal(ar.ctx().sources.length, 0, "an old epoch's part 1 is not the new part 1")
+  answer((a) => a === second[0])
+  assert.equal(ar.ctx().sources.length, 1)
+  assert.equal(ar.ctx().sources[0].off, 5)
 })
 
 test('page: player, an error part stops at once', T_OPTS, () => {
   const { ar, p, sess, errors, answer, plays } = playerRig()
   p.play(0)
-  answer((a) => a.index === 0)
+  answer()
+  ar.advanceTo(1.3)
   assert.equal(p.state().play, 'playing')
   const a1 = plays().find((a) => a.index === 1)
   a1.answered = true
@@ -580,41 +704,55 @@ test('page: player, an error part stops at once', T_OPTS, () => {
   assert.ok(ar.ctx().sources[0].stopped, 'the sound stops at once')
   assert.match(p.state().message, /Stopped/)
   assert.equal(errors[0].reason, 'gone')
-  // A part of the stopped epoch arriving later plays nothing.
   answer()
-  assert.equal(ar.ctx().sources.length, 1)
+  assert.equal(ar.ctx().sources.length, 1, 'a part of the stopped epoch plays nothing')
 })
 
 test('page: player, the 3 s stall', T_OPTS, () => {
   const { ar, p, answer } = playerRig()
   p.play(0)
-  answer((a) => a.index === 0)
-  ar.advanceTo(2.9)
+  answer()
+  ar.advanceTo(1.3) // parts 1 and 2 asked about now, never answered
+  ar.advanceTo(4.0)
   assert.equal(p.state().play, 'playing')
-  ar.advanceTo(3.3)
-  assert.equal(p.state().play, 'stopped', 'parts 1 and 2 unanswered for 3 s')
+  ar.advanceTo(4.6)
+  assert.equal(p.state().play, 'stopped', 'an ask unanswered for 3 s')
   assert.match(p.state().message, /Try again/)
-  // Try again resumes at the position.
   const at = p.position()
   p.play()
-  assert.ok(Math.abs(p.position() - at) < 0.05)
+  assert.ok(Math.abs(p.position() - at) < 0.05, 'Try again resumes at the position')
   assert.equal(p.state().play, 'loading')
 })
 
 test('page: player, a rate refusal is retried once after 1 s', T_OPTS, () => {
-  const { ar, p, sess, answer, plays } = playerRig()
+  const { ar, p, sess, plays } = playerRig()
   p.play(0)
   const a0 = plays()[0]
   a0.answered = true
   sess.emit('part', { type: 'listen.part', epoch: a0.epoch, index: 0, error: 'rate' })
-  assert.equal(plays().length, 3)
-  ar.advanceTo(1.05)
-  assert.deepEqual(plays().map((a) => a.index), [0, 1, 2, 0], 'asked again once')
-  const again = plays()[3]
+  assert.equal(plays().length, 1)
+  ar.advanceTo(0.95)
+  assert.equal(plays().length, 1, 'not before the second is up')
+  ar.advanceTo(1.3)
+  assert.deepEqual(plays().map((a) => a.index), [0, 0], 'asked again once')
+  const again = plays()[1]
   again.answered = true
   sess.emit('part', { type: 'listen.part', epoch: again.epoch, index: 0, error: 'rate' })
   assert.equal(p.state().play, 'stopped', 'a second refusal stops')
-  answer()
+})
+
+test("page: player, a rate-refused part waits out its backoff (a part's end does not ask it early)", T_OPTS, () => {
+  const { ar, p, sess, answer, plays } = playerRig()
+  p.play(9.5) // half a second left: parts 0 and 1 asked at once
+  assert.deepEqual(plays().map((a) => a.index), [0, 1])
+  answer((a) => a.index === 0)
+  const a1 = plays()[1]
+  a1.answered = true
+  sess.emit('part', { type: 'listen.part', epoch: a1.epoch, index: 1, error: 'rate' })
+  ar.advanceTo(0.9) // part 0 ended at 0.55
+  assert.deepEqual(plays().map((a) => a.index), [0, 1], 'part 1 not asked again before its second is up')
+  ar.advanceTo(1.3)
+  assert.deepEqual(plays().map((a) => a.index), [0, 1, 1])
 })
 
 test('page: player, a refused ask (listen.done) counts only for its own req; rate there retries once', T_OPTS, () => {
@@ -623,19 +761,18 @@ test('page: player, a refused ask (listen.done) counts only for its own req; rat
   const old = plays().slice()
   p.seek(40)
   ar.advanceTo(ar.clock.t + 0.2)
-  sess.emit('done', { req: old[1].req, kind: 'play', ok: false, text: 'Too many asks.', reason: 'limit' })
+  sess.emit('done', { req: old[0].req, kind: 'play', ok: false, text: 'Too many asks.', reason: 'limit' })
   assert.equal(p.state().play, 'loading', 'a refusal of an ask a seek abandoned changes nothing')
-  assert.equal(answer((a) => a.epoch !== old[0].epoch), 3, 'the new asks are all still awaited')
-  assert.equal(ar.ctx().sources.length, 3)
+  assert.equal(answer((a) => a.epoch !== old[0].epoch), 1, 'the new ask is still awaited')
   assert.equal(p.state().play, 'playing')
-  ar.advanceTo(ar.clock.t + 10.1) // part 4 ended: part 7 asked
+  ar.advanceTo(ar.clock.t + 1.3) // two ahead asked
   const ask = plays().pop()
-  assert.equal(ask.index, 7)
+  assert.equal(ask.index, 6)
   sess.emit('done', { req: ask.req, kind: 'play', ok: false, text: '', reason: 'rate' })
   assert.equal(p.state().play, 'playing')
   ar.advanceTo(ar.clock.t + 1.05)
   const again = plays().pop()
-  assert.deepEqual([again.index, again.req !== ask.req], [7, true], 'a rate refusal by done is asked again once')
+  assert.deepEqual([again.index, again.req !== ask.req], [6, true], 'a rate refusal by done is asked again once')
   sess.emit('done', { req: again.req, kind: 'play', ok: false, text: 'Not now.', reason: 'rate' })
   assert.equal(p.state().play, 'stopped')
 })
@@ -645,11 +782,11 @@ test('page: player, a seek to the end stays at the end', T_OPTS, () => {
   p.play(0)
   p.seek(95)
   ar.advanceTo(ar.clock.t + 0.2)
-  assert.ok(plays().slice(3).every((a) => a.index === 9), 'asks the last part, never 0 again')
+  assert.deepEqual(plays().slice(1).map((a) => a.index), [9], 'asks the last part, never 0 again')
   p.pause()
   p.seek(95)
   p.play()
-  assert.equal(plays().slice(-3)[0].index, 0, 'play from the end (no time given) starts again at 0')
+  assert.equal(plays().pop().index, 0, 'play from the end (no time given) starts again at 0')
 })
 
 test('page: player, a part at another rate stops; no audio is none', T_OPTS, () => {
@@ -666,10 +803,10 @@ test('page: player, a part at another rate stops; no audio is none', T_OPTS, () 
 
 test('page: player, an underrun is counted and the late part plays at once', T_OPTS, () => {
   const { ar, p, answer } = playerRig()
-  p.play(9.5) // half a second of part 0 left
+  p.play(9.5)
   answer((a) => a.index === 0)
   assert.equal(p.state().play, 'playing')
-  ar.advanceTo(2) // part 0 ended at 0.55; part 1 arrives 1.45 s late, inside the stall time
+  ar.advanceTo(2)
   answer((a) => a.index === 1)
   assert.equal(p.state().underruns, 1)
   assert.equal(p.state().play, 'playing')
