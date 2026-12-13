@@ -1,0 +1,105 @@
+'use strict'
+// Per-meeting and per-folder locks (lib/lock.js): two projects sharing a meetings folder have two hosts, and two
+// windows of one project two hosts too; the locks keep their writes of names.json, voices.json and the pass apart.
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const K = require('../lib/lock')
+
+function tmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'listen-lock-'))
+}
+
+test('lock: a second holder of a meeting\'s edit lock is refused as busy, and the lock is free again after', { timeout: 5000 }, () => {
+  const home = tmp()
+  const dir = path.join(home, 'm')
+  let inner = null
+  const r = K.withEdit(home, dir, () => {
+    inner = K.withEdit(home, dir, () => 'never')
+    return 'outer'
+  })
+  assert.equal(r, 'outer')
+  assert.deepEqual(inner, { ok: false, busy: true, message: K.BUSY_TEXT })
+  assert.equal(K.withEdit(home, dir, () => 'again'), 'again')
+  // Another meeting's lock is another lock.
+  K.withEdit(home, dir, () => assert.equal(K.withEdit(home, path.join(home, 'other'), () => 'free'), 'free'))
+})
+
+test('lock: the lock is released when fn throws', { timeout: 5000 }, () => {
+  const home = tmp()
+  assert.throws(() => K.withEdit(home, '/x', () => { throw new Error('boom') }), /boom/)
+  assert.equal(K.withEdit(home, '/x', () => 1), 1)
+  assert.deepEqual(fs.readdirSync(path.join(home, 'locks')), [])
+})
+
+test('lock: a stale lock is taken over (another process died holding it)', { timeout: 5000 }, () => {
+  const home = tmp()
+  const p = K.lockPath(home, 'edit', '/m')
+  fs.mkdirSync(path.dirname(p), { recursive: true })
+  fs.writeFileSync(p, JSON.stringify({ id: 'dead', pid: 999999, at: 0 }))
+  const old = new Date(Date.now() - K.EDIT_STALE_MS - 5000)
+  fs.utimesSync(p, old, old)
+  assert.equal(K.withEdit(home, '/m', () => 'mine'), 'mine')
+  // A fresh lock of another process is not.
+  fs.writeFileSync(p, JSON.stringify({ id: 'alive', pid: 999999, at: Date.now() }))
+  assert.equal(K.withEdit(home, '/m', () => 'never').busy, true)
+})
+
+test('lock: voices.json is locked per folder, so a lost update between two writers is closed', { timeout: 5000 }, () => {
+  const home = tmp()
+  const folder = path.join(home, 'meetings')
+  const f = path.join(folder, 'voices.json')
+  fs.mkdirSync(folder)
+  fs.writeFileSync(f, '[]')
+  // Two writers each read, add, write. Under the lock the second is refused while the first holds it, and when it
+  // tries again it reads the first one's write.
+  const add = (who) => K.withVoices(home, folder, () => {
+    const v = JSON.parse(fs.readFileSync(f, 'utf8'))
+    const nested = add2 ? add2() : null
+    v.push(who)
+    fs.writeFileSync(f, JSON.stringify(v))
+    return { ok: true, nested }
+  })
+  let add2 = () => K.withVoices(home, folder, () => 'never')
+  const a = add('Sam')
+  assert.equal(a.nested.busy, true)
+  add2 = null
+  add('Lena')
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), ['Sam', 'Lena'])
+})
+
+test('lock: the edit lock and the voices lock nest (edit, then voices)', { timeout: 5000 }, () => {
+  const home = tmp()
+  const r = K.withEdit(home, '/m', () => K.withVoices(home, '/folder', () => 'both'))
+  assert.equal(r, 'both')
+})
+
+test('lock: no home means no lock (callers from before the locks)', { timeout: 5000 }, () => {
+  assert.equal(K.withEdit(undefined, '/m', () => 'plain'), 'plain')
+  assert.equal(K.withVoices(null, '/f', () => 'plain'), 'plain')
+})
+
+test('lock: one pass per meeting: a second take is refused, touch keeps it, release frees it, stale after 60 s', { timeout: 5000 }, () => {
+  const home = tmp()
+  const id = K.takePass(home, '/m')
+  assert.ok(id)
+  assert.equal(K.takePass(home, '/m'), null)
+  assert.equal(K.passRunning(home, '/m'), true)
+  assert.equal(K.touchPass(home, '/m', id), true)
+  assert.equal(K.touchPass(home, '/m', 'not-mine'), false)
+  K.releasePass(home, '/m', 'not-mine')
+  assert.equal(K.passRunning(home, '/m'), true)
+  K.releasePass(home, '/m', id)
+  assert.equal(K.passRunning(home, '/m'), false)
+  assert.equal(K.PASS_STALE_MS, 60000)
+  // Stale: another process's pass lock not touched for over 60 s is free.
+  const p = K.lockPath(home, 'pass', '/m')
+  fs.writeFileSync(p, JSON.stringify({ id: 'dead', pid: 999999, at: 0 }))
+  const old = new Date(Date.now() - 61000)
+  fs.utimesSync(p, old, old)
+  assert.equal(K.passRunning(home, '/m'), false)
+  assert.ok(K.takePass(home, '/m'))
+})

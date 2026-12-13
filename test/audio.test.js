@@ -86,3 +86,72 @@ test('no clip: no files, a link, not the recorder\'s format, a bad span', () => 
   assert.equal(A.clip(dir, 0, 1).ok, false)
   for (const [s, e] of [[1, 1], [-1, 2], [NaN, 2], [0, Infinity], ['0', 1]]) assert.match(A.clip(dir, s, e).message, /Which part/)
 })
+
+// ---------- 0.5: the meeting window's player ----------
+
+const tone = (secs, level, rate = 16000) => Array.from({ length: Math.round(secs * rate) }, () => level)
+
+test('audio: parts: a fixed 10 s grid by index, both sides mixed, the last part short and marked', { timeout: 5000 }, () => {
+  const dir = tmp()
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav([...tone(10, 1000), ...tone(10, 8000), ...tone(5, 1000)]))
+  fs.writeFileSync(path.join(dir, 'me.wav'), wav(tone(12, 100)))
+  const info = A.info(dir)
+  assert.equal(info.ok, true)
+  assert.deepEqual([info.rate, info.seconds, info.parts], [16000, 25, 3])
+  // One gain for the whole meeting, from the loudest stretch the scan found (8000 + 100 mixed).
+  assert.equal(info.gain, Math.min(4, (0.9 * 32767) / 8100))
+  const p0 = A.part(dir, 0, info.gain)
+  const p1 = A.part(dir, 1, info.gain)
+  const p2 = A.part(dir, 2, info.gain)
+  assert.deepEqual([p0.ok, p0.index, p0.rate, p0.last, p1.last, p2.last], [true, 0, 16000, false, false, true])
+  const s0 = decode([p0.data])
+  const s1 = decode([p1.data])
+  const s2 = decode([p2.data])
+  assert.deepEqual([s0.length, s1.length, s2.length], [160000, 160000, 80000])
+  // The same gain in every part: a quiet part is not raised on its own (that pumped between parts).
+  assert.equal(s0[0], Math.round(1100 * info.gain))
+  assert.equal(s1[0], Math.round(8100 * info.gain), 'me.wav still there for the first 2 s of part 1')
+  assert.equal(s1[50000], Math.round(8000 * info.gain))
+  assert.equal(s2[0], Math.round(1000 * info.gain))
+  // Past the end, a bad index.
+  assert.equal(A.part(dir, 3, info.gain).error, 'range')
+  for (const i of [-1, 1.5, '1', null]) assert.equal(A.part(dir, i, info.gain).error, 'range')
+  // A gain out of range is not trusted: the meeting's own is used.
+  assert.equal(decode([A.part(dir, 0, 1000).data])[0], s0[0])
+})
+
+test('audio: parts: a gain clamps instead of wrapping; a quiet meeting is raised at most 4x', { timeout: 5000 }, () => {
+  const dir = tmp()
+  // Loud only between the scan's windows: the fixed gain from the quiet windows would overflow there.
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav([...tone(1, 1000), ...tone(8, 30000), ...tone(3, 1000)]))
+  const info = A.info(dir)
+  assert.equal(info.gain, 4)
+  const s = decode([A.part(dir, 0, info.gain).data])
+  assert.equal(s[16000 * 2], 32767)
+})
+
+test('audio: parts: a linked or foreign track is skipped, the other plays; none left is gone', { timeout: 5000 }, () => {
+  const dir = tmp()
+  const other = path.join(tmp(), 'x.wav')
+  fs.writeFileSync(other, wav(tone(3, 5000)))
+  fs.symlinkSync(other, path.join(dir, 'me.wav'))
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav(tone(3, 1000)))
+  let info = A.info(dir)
+  assert.equal(info.ok, true)
+  assert.equal(decode([A.part(dir, 0, 1).data])[0], 1000, 'the link is not read')
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav(tone(3, 1000), { channels: 2 }))
+  info = A.info(dir)
+  assert.equal(info.ok, false)
+  assert.equal(A.part(dir, 0, 1).error, 'gone')
+})
+
+test('audio: parts: info is cached by the files\' sizes; a recording that grows is read again', { timeout: 5000 }, () => {
+  const dir = tmp()
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav(tone(5, 1000)))
+  const a = A.info(dir)
+  assert.equal(A.info(dir), a)
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav(tone(15, 1000)))
+  const b = A.info(dir)
+  assert.notEqual(b, a)
+  assert.equal(b.parts, 2)
+})
