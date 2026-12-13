@@ -360,7 +360,7 @@ test('analysis: run: the failure states: an error answer, a bad answer, no resul
   x = await runWith(f, () => ({ out: envelope(GOOD()) }))
   assert.deepEqual([x.r.ok, x.r.busy, x.processes.calls.length], [false, true, 0])
   assert.ok(x.logs.includes('pass busy'))
-  K.releasePass(f.home, f.dir, id)
+  K.releasePass(id)
   // Cancel (or a plugin reload): killed, nothing written, the lock released.
   const ac = new AbortController()
   const p = runWith(f, () => ({ hang: true }), { signal: ac.signal })
@@ -509,4 +509,31 @@ test('analysis: a text cut at its cap never cuts a character in half', { timeout
   assert.ok(v.analysis.title.isWellFormed())
   assert.ok(v.analysis.summary.isWellFormed())
   assert.ok(v.analysis.title.endsWith('…'))
+})
+
+test('analysis: read keeps a stale analysis\'s item past the transcript\'s end, placed by time with no line', { timeout: 5000 }, async () => {
+  const f = setup()
+  const { r } = await runWith(f, () => ({ out: envelope(GOOD()) }))
+  assert.equal(r.ok, true)
+  const a = JSON.parse(f.read('analysis.json'))
+  a.pass = 'ffffffffffffffff' // written for an earlier pass
+  a.topics.push({ t: 12, line: 500, title: 'Past the new end' })
+  fs.writeFileSync(path.join(f.dir, 'analysis.json'), JSON.stringify(a))
+  const back = AN.read(f.dir, f.pass)
+  assert.equal(back.stale, true)
+  assert.deepEqual(back.analysis.topics.find((x) => x.title === 'Past the new end'), { t: 12, line: null, title: 'Past the new end' })
+})
+
+test('analysis: summary.md carries no reference link and no bare URL either', { timeout: 5000 }, async () => {
+  const f = setup()
+  const g = GOOD()
+  g.summary = 'See [the doc][ref] and https://example.invalid/x or www.example.invalid.\n\n[ref]: https://example.invalid/track'
+  const { r } = await runWith(f, () => ({ out: envelope(g) }))
+  assert.equal(r.ok, true)
+  const md = f.read('summary.md')
+  assert.doesNotMatch(md, /\]\[/)
+  assert.doesNotMatch(md, /\]:/)
+  assert.doesNotMatch(md, /https?:\/\//)
+  assert.doesNotMatch(md, /www\./)
+  assert.match(md, /example\.invalid/)
 })
