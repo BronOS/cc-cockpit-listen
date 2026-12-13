@@ -29,7 +29,11 @@ const WRITE = { view: 'web:2', access: 'write', copy: 'g1', person: 'Tomas' }
 const A = '2026-12-04_091636'
 const plain = (x) => JSON.parse(JSON.stringify(x))
 
-/** An invented meeting held in memory: Sam, a Speaker 2 and a Me; every op counted, a pass mismatch refused. */
+/**
+ * An invented meeting held in memory: Sam, a Speaker 2 and a Me; every op counted, a pass mismatch refused. The
+ * answers have the data modules' shape as built: a refusal's `reason` (invalid, limit, stale, busy, gone), `rev` on a
+ * success, the tick's `warn`.
+ */
 function fakeData(o = {}) {
   const calls = []
   let rev = 1
@@ -52,8 +56,8 @@ function fakeData(o = {}) {
   const ok = (extra = {}) => ({ ok: true, rev: String(++rev), ...extra })
   const guard = (name, op) => {
     calls.push([name, op])
-    if (o.busyData) return { ok: false, busy: true, message: 'Busy.' }
-    if (op.pass !== st.pass) return { ok: false, stale: true, message: 'The transcript changed.' }
+    if (o.busyData) return { ok: false, reason: 'busy', message: 'Busy.' }
+    if (op.pass !== st.pass) return { ok: false, reason: 'stale', message: 'The transcript changed.' }
     return null
   }
   const N = {
@@ -72,12 +76,12 @@ function fakeData(o = {}) {
       }
       return ok({ line: op.index, tookBack: false })
     },
-    tick: (dir, op) => guard('tick', op) || ok({ count: 1, sounds: o.sounds }),
+    tick: (dir, op) => guard('tick', op) || ok({ count: 1, warn: o.warn }),
     reject: (dir, op) => guard('reject', op) || (st.rejected.push({ label: op.label, name: op.name }), ok()),
     snapshot: () => ({ st: structuredClone(st), rev: String(rev) }),
     restore: (dir, snap, op) => {
       calls.push(['restore', op])
-      if (op.rev !== String(rev)) return { ok: false, stale: true, message: 'Changed since.' }
+      if (op.rev !== String(rev)) return { ok: false, reason: 'stale', message: 'Changed since.' }
       Object.assign(st, structuredClone(snap.st))
       rev++
       return { ok: true }
@@ -193,7 +197,7 @@ test('protocol: the state, a delta and goto on open reach the page as the host m
 })
 
 test('protocol: listen.done reaches the session with its req, warn and undo', async () => {
-  const r = rig({ sounds: { name: 'Ruth', score: 0.62 } })
+  const r = rig({ warn: { name: 'Ruth', score: 0.62 } })
   const ov = await r.open()
   const p = await r.page(ov, OWNER)
   const req = p.s.name({ label: 'Speaker 2', name: 'Lena' })
