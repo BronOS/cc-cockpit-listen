@@ -1187,3 +1187,51 @@ test('ui: a row patch writes only what changed: a new name sets the text, never 
   assert.equal(rows.patch([{ ...ROWS[3], who: 'Ruth?', spk: 'Speaker 3', whoClass: 'sg' }]), true)
   assert.deepEqual(sets, ['class', 'title'])
 })
+
+test('ui: a note that no longer locates jumps by its time, and shows a row the speaker filter hid', async () => {
+  const { doc, panel, P, D } = await page()
+  // Its words are gone (Transcribe again changed the line): only its time, 0:14, is left to go by.
+  const note = { id: 'n2', quote: '00:14 Lena?: words no longer here', anchor: { at: 9999, length: 5, prefix: 'zzz', suffix: 'zzz', occurrence: 0, t: 14, lineFrom: 2, lineTo: 2 }, text: '', rev: 1, author: { access: 'owner' } }
+  assert.ok(!P.rows.locate(note), 'the note does not locate')
+  panel.pushNotes({ global: '', notes: [note], rev: 1 })
+  await D.flush()
+  P.spk.value = 'Sam'
+  P.spk.dispatch('change')
+  assert.ok(P.rows.rowOf(2).hidden, 'the filter hides the row at 0:14')
+  ;[...D.all(doc.body)].find((e) => /cc-kit-note-q/.test(e.getAttribute('class') || '')).click()
+  assert.equal(P.spk.value, '', 'the filter is cleared')
+  assert.ok(!P.rows.rowOf(2).hidden, 'the row shows')
+  assert.match(P.rows.rowOf(2).getAttribute('class'), /flash/)
+})
+
+test('ui: with every hit under other speakers the count says the filter hides them, and recounts when it clears', async () => {
+  const { P } = await page()
+  P.spk.value = 'Sam'
+  P.spk.dispatch('change')
+  P.q.value = 'notes'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, '1 hit hidden by the filter')
+  P.spk.value = ''
+  P.spk.dispatch('change')
+  assert.equal(P.cnt.textContent, '1 of 1')
+  P.q.value = 'nothing like it'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, 'No line has all of: nothing like it', 'no hit at all still says so')
+})
+
+test('ui: New name… in a Not this speaker… list kept open across a redraw reads the view as it is now', async () => {
+  const { doc, session, P, D } = await page()
+  P.box.open(VIEW, 'Speaker 2', null, null, {})
+  const b = theBox(D, doc)
+  D.byTag(b, 'button').find((x) => x.textContent === 'Not this speaker…').click()
+  // Meanwhile line 2 was moved to Sam (another window): the box redraws, the list stays open.
+  const moved = clone(VIEW)
+  moved.lines[2] = { ...moved.lines[2], speaker: 'Sam', fix: 'moved' }
+  session.set({ ...session.state(), view: moved })
+  session.emit('delta', { pass: 'p1', lines: [2] })
+  const list = [...D.all(doc.body)].find((e) => e.getAttribute && e.getAttribute('aria-label') === 'This line was')
+  assert.ok(list, 'the list is still open')
+  D.byTag(list, 'button').find((x) => x.textContent === 'New name…').click()
+  const now = dialogs(D, doc).find((e) => /^Speaker /.test(e.getAttribute('aria-label') || ''))
+  assert.equal(now.getAttribute('aria-label'), 'Speaker Sam', 'the speaker the line is under now')
+})
