@@ -632,7 +632,7 @@ test('page: player, after a burst of taps the sound comes within a second of the
 test('page: player, Play at the end of a live recording stays at the end and plays what came since', T_OPTS, () => {
   const audio = { ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1 }
   const { ar, p, sess, plays, errors } = playerRig(audio)
-  sess.setState({ meeting: { kind: 'draft' } }) // a live draft: still being recorded
+  sess.setState({ meeting: { kind: 'draft' }, busy: true }) // a live draft: still being recorded
   sess.auto = true
   p.play(25)
   ar.advanceTo(10)
@@ -664,6 +664,32 @@ test('page: player, Play at the end of a live recording stays at the end and pla
   sess.setState({ meeting: { kind: 'transcript' } })
   p.play()
   assert.equal(plays().pop().index, 0)
+})
+
+test('page: player, Play at the end of a stopped draft starts again from 0:00, like a transcript', T_OPTS, () => {
+  // An untranscribed meeting whose recording stopped: a draft, no longer busy. Its end does not move.
+  const { ar, p, sess, plays, errors } = playerRig({ ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1 })
+  sess.setState({ meeting: { kind: 'draft' }, busy: false })
+  sess.auto = true
+  p.play(25)
+  ar.advanceTo(10)
+  assert.equal(p.state().play, 'paused')
+  assert.ok(Math.abs(p.position() - 30) < 0.1)
+  const before = plays().length
+  p.play()
+  ar.advanceTo(11)
+  assert.equal(plays().slice(before)[0].index, 0, 'from 0:00, never past the end')
+  assert.equal(p.state().play, 'playing')
+  assert.ok(p.position() < 2, 'plays from the start: ' + p.position())
+  assert.equal(errors.length, 0)
+  // Recording again (busy): the end is live once more, and Play there asks from the end.
+  p.play(30)
+  ar.advanceTo(20)
+  sess.setState({ busy: true })
+  const at = plays().length
+  p.play()
+  ar.advanceTo(21)
+  assert.deepEqual(plays().slice(at).map((a) => a.index), [3], 'a live end asks from the end')
 })
 
 test('page: player, the length grows with the recording (for the scrubber and the time label)', T_OPTS, () => {
