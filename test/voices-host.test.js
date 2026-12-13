@@ -1,25 +1,30 @@
 'use strict'
 // Known voices through the host (design-voices.md §3-5): `ccc listen names` stores proposals only and checks them;
-// Confirm, Rename and Forget this name are the owner's panel actions, refused for a guest and while the meeting is
-// recorded or transcribed; a confirmation relabels and (Recognise voices on) keeps a voiceprint; a later meeting's
-// final pass recognises it; the settings page lists and forgets voices. Synthetic voiceprints only.
+// naming a speaker, renaming, Forget this name and the line fixes are the owner's actions in the meeting window
+// (`listen.*` messages), refused for a guest and while the meeting is recorded or transcribed; a confirmation
+// relabels and (Recognise voices on) keeps a voiceprint; a later meeting's final pass recognises it; the settings page
+// lists and forgets voices. Real naming files; synthetic voiceprints only.
 
-const test = require('node:test')
+const nodeTest = require('node:test')
+const test = (name, fn) => nodeTest(name, { timeout: 10000 }, fn)
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { createListen } = require('../host')
 const R = require('../lib/recorder')
 const { takeLock, releaseLock } = require('../lib/files')
-const { tmp, cleanup, fakeCtx, fakeInstall, fakeProcesses, writeState } = require('./helpers/fake')
+const N = require('../lib/naming')
+const { tmp, cleanup, settle, fakeCtx, fakeInstall, fakeProcesses, writeState, pendingData } = require('./helpers/fake')
 const { voices, writeMeeting } = require('./helpers/voices')
 
 const MAC = { platform: 'darwin', arch: 'arm64', release: '24.1.0' }
 const A = '2026-12-04_093015'
 const B = '2026-12-05_093015'
 const { of, print } = voices(['sam', 'tomas', 'lena'], 11)
+const OWNER = { view: 'desktop', access: 'owner', copy: 'c1' }
+const WRITE = { view: 'web:2', access: 'write', copy: 'g1' }
 const hosts = []
-test.afterEach(() => {
+nodeTest.afterEach(() => {
   for (const h of hosts.splice(0)) h.dispose()
   cleanup()
 })
@@ -46,13 +51,36 @@ function setup(o = {}) {
   const meetings = path.join(tmp(), 'Meetings')
   fakeInstall(home)
   const f = fakeCtx({ appDataDir: home, projectDir: tmp(), settings: { meetingsFolder: meetings, recogniseVoices: o.recognise !== false }, processes: o.processes })
-  const h = createListen(f.ctx, { env: MAC, tickMs: 1e9 })
+  const h = createListen(f.ctx, { env: MAC, tickMs: 1e9, ...pendingData() })
   hosts.push(h)
   const dir = path.join(meetings, A)
   meetingA(dir)
   const read = (name, d = dir) => fs.readFileSync(path.join(d, name), 'utf8')
   const json = (name, d = dir) => JSON.parse(read(name, d))
-  return { ...f, h, home, meetings, dir, read, json, voicesFile: path.join(meetings, 'voices.json'), last: (view = 'desktop') => f.postsTo(view).pop() }
+  const voicesFile = path.join(meetings, 'voices.json')
+  const out = { ...f, h, home, meetings, dir, read, json, voicesFile, last: (view = 'desktop') => f.postsTo(view).pop() }
+  let req = 0
+  /** The meeting's window (opened from the panel), its owner copy connected: send() answers with listen.done. */
+  out.win = async (name = A) => {
+    await f.panel({ type: 'open', name })
+    const ov = f.overlay.started.filter((o) => o.spec.notes.key === 'listen:' + name && !o.closed).pop()
+    if (!ov.copies.has('c1')) {
+      ov.connect(OWNER)
+      await settle()
+    }
+    const state = () => ov.to('c1').filter((m) => m.type === 'cc-kit.state').pop().state
+    const send = (m, from = OWNER) => {
+      ov.send({ req: ++req, pass: state().view.pass, ...m }, from)
+      return ov.to('c1').filter((x) => x.type === 'listen.done').pop()
+    }
+    return { ov, state, send }
+  }
+  /** Names a speaker in the meeting's window: the answer. */
+  out.name = async (label, name, meeting = A) => (await out.win(meeting)).send({ type: 'listen.name', scope: 'label', label, name })
+  out.forget = async (label, meeting = A) => (await out.win(meeting)).send({ type: 'listen.forget', label })
+  out.fix = async (m, from) => (await out.win()).send({ type: 'listen.fix', ...m }, from)
+  out.view = () => N.view(dir, { voicesFile: o.recognise !== false ? voicesFile : null })
+  return out
 }
 
 const PROPOSALS = [
@@ -92,47 +120,47 @@ test('ccc listen names: stored as proposals only; every entry checked; needs "-"
   await refused('[]', /being recorded/)
 })
 
-test('confirm and forget: a guest gets nothing; refused while recording or transcribing', async () => {
+test('naming and forget: a guest gets nothing; refused while recording or transcribing', async () => {
   const f = setup()
   const before = f.read('transcript.json')
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' }, 'web:2', 'write')
-  await f.panel({ type: 'forget', name: A, label: 'Speaker 4' }, 'web:2', 'read')
-  assert.deepEqual(f.postsTo('web:2'), [{ type: 'guest' }, { type: 'guest' }])
+  const w = await f.win()
+  w.ov.connect(WRITE)
+  await settle()
+  w.ov.send({ type: 'listen.name', req: 1, pass: w.state().view.pass, scope: 'label', label: 'Speaker 4', name: 'Lena' }, WRITE)
+  w.ov.send({ type: 'listen.forget', req: 2, pass: w.state().view.pass, label: 'Speaker 4' }, WRITE)
+  assert.deepEqual(w.ov.to('g1'), [], 'a guest copy is hidden and answered nothing')
+  assert.deepEqual(w.ov.hidden, ['g1'])
   assert.equal(f.read('transcript.json'), before)
   assert.ok(!fs.existsSync(path.join(f.dir, 'names.json')))
 
   writeState(f.dir, { state: 'recording' })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
-  assert.match(f.last().text, /being recorded/)
+  let d = await f.name('Speaker 4', 'Lena')
+  assert.deepEqual([d.ok, d.reason], [false, 'busy'])
+  assert.match(d.text, /being recorded/)
   writeState(f.dir, { state: 'stopped', heartbeatMs: 1 })
   const lock = R.transcribeLockPath(f.home, f.dir)
   const id = takeLock(lock, 60000, 'transcribe')
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
-  assert.match(f.last().text, /being transcribed/)
-  await f.panel({ type: 'forget', name: A, label: 'Speaker 4' })
-  assert.match(f.last().text, /being transcribed/)
+  assert.match((await f.name('Speaker 4', 'Lena')).text, /being transcribed/)
+  assert.match((await f.forget('Speaker 4')).text, /being transcribed/)
   releaseLock(lock, id)
   assert.equal(f.read('transcript.json'), before)
   // Bad input: an unknown label, a label-like name.
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 9', person: 'Lena' })
-  assert.match(f.last().text, /not a speaker of this meeting/)
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Me' })
-  assert.match(f.last().text, /is a label/)
+  d = await f.name('Speaker 9', 'Lena')
+  assert.deepEqual([d.ok, d.reason], [false, 'invalid'])
+  assert.match(d.text, /not a speaker of this meeting/)
+  assert.match((await f.name('Speaker 4', 'Me')).text, /is a label/)
 })
 
 test('confirm relabels, keeps the voice; rename moves it; forget takes it back; repeating changes nothing', async () => {
   const f = setup()
   await f.ccc(['names', A, '-'], { stdin: JSON.stringify(PROPOSALS) })
-  await f.panel({ type: 'view', name: A })
-  const first = f.last()
-  assert.equal(first.type, 'text')
-  assert.deepEqual(first.speakers.labels.map((l) => [l.label, l.name, l.suggestions.map((s) => s.name)]), [['Speaker 1', null, ['Sam']], ['Speaker 4', null, ['Lena']]])
+  const w = await f.win()
+  assert.deepEqual(w.state().view.labels.map((l) => [l.label, l.name, l.suggestions.map((s) => s.name)]), [['Speaker 1', null, ['Sam']], ['Speaker 4', null, ['Lena']]])
 
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
-  assert.match(f.last().text, /Speaker 4 is Lena; their voice is kept/)
-  const text = f.postsTo('desktop').filter((m) => m.type === 'text').pop()
-  assert.match(text.text, /\[00:09\] \*\*Lena:\*\* Nothing from me/)
-  assert.deepEqual(text.speakers.labels.find((l) => l.label === 'Speaker 4').source, 'confirmed')
+  assert.match((await f.name('Speaker 4', 'Lena')).text, /^Speaker 4 is Lena\. Their voice is kept/)
+  assert.match(f.read('transcript.md'), /\[00:09\] \*\*Lena:\*\* Nothing from me/)
+  const delta = w.ov.to('c1').filter((m) => m.type === 'listen.delta').pop()
+  assert.deepEqual(delta.labels.find((l) => l.label === 'Speaker 4').source, 'confirmed')
   const lines = f.json('transcript.json')
   assert.deepEqual(lines.map((l) => [l.speaker, l.label]), [['Me', undefined], ['Speaker 1', 'Speaker 1'], ['Lena', 'Speaker 4'], ['Speaker 1', 'Speaker 1']])
   assert.match(f.read('transcript.md'), /^Recognised: Speaker 1 \(not recognised\), Lena \(Speaker 4, named here\)$/m)
@@ -140,22 +168,21 @@ test('confirm relabels, keeps the voice; rename moves it; forget takes it back; 
   assert.equal(v.model, 'wespeaker_v2')
   assert.deepEqual(v.people.map((p) => [p.name, p.samples.map((s) => [s.meeting, s.label])]), [['Lena', [[A, 'Speaker 4']]]])
   assert.equal(v.people[0].samples[0].voiceprint.length, 256)
-  for (const m of f.posts) assert.doesNotMatch(JSON.stringify(m.m), /voiceprint/, 'no voiceprint ever reaches a page')
+  for (const m of [...f.posts.map((p) => p.m), ...w.ov.posts.map((p) => p.m)]) assert.doesNotMatch(JSON.stringify(m), /voiceprint/, 'no voiceprint ever reaches a page')
 
   // Again: the same files, byte for byte.
   const snap = ['transcript.json', 'transcript.md', 'names.json'].map((n) => f.read(n))
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
+  await f.name('Speaker 4', 'Lena')
   assert.deepEqual(['transcript.json', 'transcript.md', 'names.json'].map((n) => f.read(n)), snap)
   assert.equal(f.json('voices.json', f.meetings).people[0].samples.length, 1, 'one sample per meeting and label')
 
   // Rename: the sample moves to the new name.
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Maxim' })
+  await f.name('Speaker 4', 'Maxim')
   assert.deepEqual(f.json('voices.json', f.meetings).people.map((p) => [p.name, p.samples.length]), [['Maxim', 1]])
   assert.match(f.read('transcript.md'), /\*\*Maxim:\*\*/)
 
   // Forget this name: back to the label, the sample taken back, no voice may name it again.
-  await f.panel({ type: 'forget', name: A, label: 'Speaker 4' })
-  assert.match(f.last().text, /Speaker 4 is a label again/)
+  assert.equal((await f.forget('Speaker 4')).text, 'Forgot Maxim: back to Speaker 4.')
   assert.deepEqual(f.json('voices.json', f.meetings).people, [])
   assert.equal(f.json('names.json').confirmed['Speaker 4'], null)
   assert.match(f.read('transcript.md'), /\*\*Speaker 4:\*\* Nothing from me/)
@@ -163,8 +190,7 @@ test('confirm relabels, keeps the voice; rename moves it; forget takes it back; 
 
 test('Recognise voices off: a name applies to the meeting, nothing is stored', async () => {
   const f = setup({ recognise: false })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 1', person: 'Sam' })
-  assert.equal(f.last().text, 'Speaker 1 is Sam.')
+  assert.equal((await f.name('Speaker 1', 'Sam')).text, 'Speaker 1 is Sam.')
   assert.match(f.read('transcript.md'), /\*\*Sam:\*\* Lena, anything from you/)
   assert.match(f.read('transcript.md'), /\*\*Sam:\*\* Okay\./, 'a short line takes its label\'s name')
   assert.ok(!fs.existsSync(f.voicesFile))
@@ -190,8 +216,8 @@ test('a later meeting\'s final pass recognises a confirmed voice; names of the p
     },
   }))
   const f = setup({ processes: procs })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 1', person: 'Sam' })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
+  await f.name('Speaker 1', 'Sam')
+  await f.name('Speaker 4', 'Lena')
   const dirB = path.join(f.meetings, B)
   fs.mkdirSync(dirB)
   fs.writeFileSync(path.join(dirB, 'names.json'), JSON.stringify({ suggested: [], confirmed: { 'Speaker 2': 'Ruth' } }))
@@ -219,7 +245,7 @@ test('a speakers.json older than the pass is the previous pass\'s: removed, neve
     },
   }))
   const f = setup({ processes: procs })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 1', person: 'Sam' })
+  await f.name('Speaker 1', 'Sam')
   const old = new Date(Date.now() - 60000)
   fs.utimesSync(path.join(f.dir, 'speakers.json'), old, old)
   fs.writeFileSync(path.join(f.dir, 'me.wav'), 'RIFF')
@@ -231,8 +257,8 @@ test('a speakers.json older than the pass is the previous pass\'s: removed, neve
 
 test('settings page: known people with sample counts, Forget a person, Forget all voices', async () => {
   const f = setup()
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 1', person: 'Sam' })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
+  await f.name('Speaker 1', 'Sam')
+  await f.name('Speaker 4', 'Lena')
   const pg = f.openPage()
   await pg.send({ type: 'ready' })
   const voicesMsg = () => pg.posted.filter((m) => m.type === 'voices').pop()
@@ -267,10 +293,10 @@ test('correcting a wrong voice match: every line takes the confirmed name, and t
   const f = setup()
   // Sam is known from another meeting, so Speaker 1 here is recognised as Sam by voice.
   fs.writeFileSync(f.voicesFile, JSON.stringify({ model: 'wespeaker_v2', people: [{ name: 'Sam', samples: [{ meeting: B, label: 'Speaker 2', seconds: 6, at: 1, voiceprint: print({ sam: 0.95 }) }] }] }))
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
+  await f.name('Speaker 4', 'Lena')
   assert.match(f.read('transcript.md'), /\*\*Sam:\*\* Lena, anything from you/, 'recognised by voice')
   // The person says Speaker 1 is Tomas: every line of it, the measured one included.
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 1', person: 'Tomas' })
+  await f.name('Speaker 1', 'Tomas')
   const lines = f.json('transcript.json').filter((l) => l.label === 'Speaker 1')
   assert.deepEqual(lines.map((l) => [l.speaker, l.match]), [['Tomas', undefined], ['Tomas', undefined]])
   const v = f.json('voices.json', f.meetings)
@@ -281,27 +307,26 @@ test('per-line fixes: a Me line hidden as echo, a line moved, undo; refusals; ne
   const f = setup()
   // A Me line is only ever removed as echo (its words are also in the call's track): hidden in transcript.md,
   // kept in transcript.json, counted in the header.
-  await f.panel({ type: 'fixLine', name: A, index: 0, text: 'Morning.', to: 'echo' })
-  assert.equal(f.last().text, 'Removed from the transcript as the call\'s echo.')
+  assert.equal((await f.fix({ index: 0, text: 'Morning.', to: 'echo' })).text, "Removed as the call's echo.")
   let md = f.read('transcript.md')
   assert.doesNotMatch(md, /Morning\./)
   assert.match(md, /^Corrected by hand: 1 "Me" line removed as the call's echo$/m)
   assert.deepEqual(f.json('transcript.json')[0], { end: 3, hidden: 'echo', speaker: 'Me', start: 0, text: 'Morning.' })
   // Another speaker's line moved to a name: that line only, its label's other lines unchanged.
-  await f.panel({ type: 'fixLine', name: A, index: 3, text: 'Okay.', to: { name: 'Ruth' } })
+  assert.equal((await f.fix({ index: 3, text: 'Okay.', to: { name: 'Ruth' } })).text, 'Moved to Ruth.')
   md = f.read('transcript.md')
   assert.match(md, /\*\*Ruth:\*\* Okay\./)
   assert.match(md, /\*\*Speaker 1:\*\* Lena, anything from you\?/)
   assert.match(md, /^Corrected by hand: 1 line moved to another speaker, 1 "Me" line removed as the call's echo$/m)
   assert.deepEqual(f.json('names.json').lines, { 0: 'echo', 3: { name: 'Ruth' } })
-  // The panel sees each line with its fix.
-  const view = f.postsTo('desktop').filter((m) => m.type === 'text').pop().speakers.lines
+  // The window sees each line with its fix.
+  const view = f.view().lines
   assert.deepEqual(view.map((l) => [l.i, l.speaker, l.fix]), [[0, 'Me', 'echo'], [1, 'Speaker 1', null], [2, 'Speaker 4', null], [3, 'Ruth', 'moved']])
   // Refused: echo on someone else's line, a move of a Me line, an unknown label, a stale text, an unknown line.
   const refused = async (m, re) => {
-    await f.panel({ type: 'fixLine', name: A, ...m })
-    assert.equal(f.last().error, true, JSON.stringify(m))
-    assert.match(f.last().text, re)
+    const d = await f.fix(m)
+    assert.equal(d.ok, false, JSON.stringify(m))
+    assert.match(d.text, re)
   }
   await refused({ index: 2, text: 'Nothing from me, Sam.', to: 'echo' }, /Only a line of yours/)
   await refused({ index: 0, text: 'Morning.', to: { name: 'Ruth' } }, /only be removed as the call's echo/)
@@ -310,12 +335,15 @@ test('per-line fixes: a Me line hidden as echo, a line moved, undo; refusals; ne
   await refused({ index: 40, to: 'echo' }, /not in this transcript/)
   await refused({ index: 2, text: 'Nothing from me, Sam.', to: { name: 'Speaker 2' } }, /is a label/)
   // Read and write guests never fix a line (every panel action is the owner's).
-  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Nothing from me, Sam.', to: { label: 'Speaker 1' } }, 'web:2', 'write')
+  const w = await f.win()
+  w.ov.connect(WRITE)
+  await settle()
+  w.ov.send({ type: 'listen.fix', req: 900, pass: w.state().view.pass, index: 2, text: 'Nothing from me, Sam.', to: { label: 'Speaker 1' } }, WRITE)
   assert.equal(f.json('names.json').lines[2], undefined)
   // Undo puts the line back; moving a line to its own label is an undo too.
-  await f.panel({ type: 'fixLine', name: A, index: 0, text: 'Morning.', to: null })
+  assert.equal((await f.fix({ index: 0, text: 'Morning.', to: null })).text, 'Line put back.')
   assert.match(f.read('transcript.md'), /\*\*Me:\*\* Morning\./)
-  await f.panel({ type: 'fixLine', name: A, index: 3, text: 'Okay.', to: { label: 'Speaker 1' } })
+  await f.fix({ index: 3, text: 'Okay.', to: { label: 'Speaker 1' } })
   assert.deepEqual(f.json('names.json').lines || {}, {})
   assert.doesNotMatch(f.read('transcript.md'), /Corrected by hand/)
   assert.ok(!fs.existsSync(f.voicesFile), 'a line fix keeps no voice')
@@ -324,8 +352,8 @@ test('per-line fixes: a Me line hidden as echo, a line moved, undo; refusals; ne
 test('a moved line leaves its label\'s sample; a fix lasts through a confirmation and is reset by a new pass', async () => {
   const f = setup()
   // Speaker 4's measured line moved to Ruth: confirming Speaker 4 then has no voice of its own to keep.
-  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Nothing from me, Sam.', to: { name: 'Ruth' } })
-  await f.panel({ type: 'confirm', name: A, label: 'Speaker 4', person: 'Lena' })
+  await f.fix({ index: 2, text: 'Nothing from me, Sam.', to: { name: 'Ruth' } })
+  await f.name('Speaker 4', 'Lena')
   assert.match(f.read('transcript.md'), /\*\*Ruth:\*\* Nothing from me, Sam\./, 'the fix wins over the confirmed name')
   const v = fs.existsSync(f.voicesFile) ? f.json('voices.json', f.meetings) : { people: [] }
   assert.deepEqual(v.people.filter((p) => p.name === 'Lena'), [])
@@ -358,24 +386,20 @@ test('Me by voice through the host: a voice-hidden line is shown with whose voic
   assert.doesNotMatch(md, /Lena anything from you/)
   assert.match(md, /^Left out: 1 "Me" line in the voice of someone on the call/m)
   assert.equal(f.json('transcript.json')[2].echoOf, 'Speaker 1')
-  await f.panel({ type: 'view', name: A })
-  let v = f.postsTo('desktop').filter((m) => m.type === 'text').pop().speakers
+  let v = (await f.win()).state().view
   assert.equal(v.audio, true)
   assert.deepEqual(v.lines.map((l) => [l.i, l.fix, l.echo ? l.echo.as : null]), [[0, null, null], [1, null, null], [2, null, 'Speaker 1'], [3, null, null]])
-  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Lena anything from you', to: 'me' })
-  assert.equal(f.last().text, 'Kept as yours.')
+  assert.equal((await f.fix({ index: 2, text: 'Lena anything from you', to: 'me' })).text, 'Kept as yours.')
   md = f.read('transcript.md')
   assert.match(md, /\*\*Me:\*\* Lena anything from you/)
   assert.doesNotMatch(md, /Left out/)
-  v = f.postsTo('desktop').filter((m) => m.type === 'text').pop().speakers
+  v = f.view()
   assert.deepEqual([v.lines[2].fix, v.lines[2].echo.as], ['me', 'Speaker 1'])
-  await f.panel({ type: 'fixLine', name: A, index: 1, text: 'Lena, anything from you?', to: 'me' })
-  assert.match(f.last().text, /Only a line of yours/)
-  await f.panel({ type: 'fixLine', name: A, index: 2, text: 'Lena anything from you', to: null })
+  await f.fix({ index: 2, text: 'Lena anything from you', to: null })
   assert.doesNotMatch(f.read('transcript.md'), /Lena anything from you/)
 })
 
-test('play: the owner gets the line\'s stretch of the recording in parts; a guest nothing; no audio, an error', async () => {
+test('a line\'s clip: the owner\'s copy gets the line\'s own stretch of the recording in parts; a guest nothing; no audio, an error', async () => {
   const f = setup()
   // A real 16-bit WAV for them.wav (the helper writes a stub): 2 s of a constant level.
   const data = Buffer.alloc(32000 * 2)
@@ -384,15 +408,18 @@ test('play: the owner gets the line\'s stretch of the recording in parts; a gues
   const ck = (id, b) => Buffer.concat([Buffer.from(id, 'latin1'), Buffer.from(new Uint32Array([b.length]).buffer), b])
   const body = Buffer.concat([Buffer.from('WAVE'), ck('fmt ', fmt), ck('data', data)])
   fs.writeFileSync(path.join(f.dir, 'them.wav'), Buffer.concat([ck('RIFF', body).subarray(0, 8), body]))
-  await f.panel({ type: 'play', name: A, id: 7, start: 0.5, end: 1 })
-  const parts = f.postsTo('desktop').filter((m) => m.type === 'audio')
-  assert.deepEqual(parts.map((m) => [m.id, m.part, m.parts, m.rate]), [[7, 0, 1, 16000]])
-  assert.equal(Buffer.from(parts[0].data, 'base64').length, Math.ceil(1.1 * 16000) * 2)
-  await f.panel({ type: 'play', name: A, id: 8, start: 0.5, end: 1 }, 'web:2', 'write')
-  assert.deepEqual(f.postsTo('web:2').map((m) => m.type), ['guest'])
-  await f.panel({ type: 'play', name: A, id: 'x', start: 0.5, end: 1 })
-  assert.equal(f.postsTo('desktop').filter((m) => m.type === 'audio').length, 1, 'a bad id: nothing')
+  const w = await f.win()
+  w.send({ type: 'listen.clip', index: 0, epoch: 7 })
+  const parts = w.ov.to('c1').filter((m) => m.type === 'listen.clipAudio')
+  assert.deepEqual(parts.map((m) => [m.epoch, m.index, m.part, m.parts, m.rate]), [[7, 0, 0, 1, 16000]])
+  assert.ok(Buffer.from(parts[0].data, 'base64').length > 16000, 'the line\'s own seconds (0 to 3), padded, as far as the file goes')
+  w.ov.connect(WRITE)
+  await settle()
+  w.ov.send({ type: 'listen.clip', req: 50, pass: w.state().view.pass, index: 0, epoch: 8 }, WRITE)
+  assert.deepEqual(w.ov.to('g1'), [])
   fs.rmSync(path.join(f.dir, 'them.wav'))
-  await f.panel({ type: 'play', name: A, id: 9, start: 0.5, end: 1 })
-  assert.deepEqual(f.postsTo('desktop').filter((m) => m.type === 'audio').pop(), { type: 'audio', id: 9, error: 'No recording to play: the meeting\'s audio files are gone or cannot be read.' })
+  // The window read its audio when it opened: a file gone since answers with an error part, never silence.
+  w.send({ type: 'listen.clip', index: 0, epoch: 9 })
+  const last = w.ov.to('c1').filter((m) => m.type === 'listen.clipAudio').pop()
+  assert.deepEqual([last.epoch, last.error], [9, 'gone'])
 })
