@@ -381,3 +381,25 @@ test('naming: Forget all takes the voices lock (busy while another window writes
   const p = K.withVoices(f.home, f.folder, () => N.forgetPerson(f.voicesFile, 'Lena', { home: f.home }))
   assert.deepEqual([p.ok, p.reason], [false, 'busy'])
 })
+
+test('naming: an op asked for its snapshot takes it under its locks, so Undo keeps a write that landed just before', { timeout: 5000 }, () => {
+  const f = setup()
+  // A snapshot taken before the call, then another window's Confirm lands before this window's op.
+  const outside = N.snapshot(f.dir, f.voicesFile)
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
+  const r = N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth', snap: true })
+  assert.equal(r.ok, true)
+  assert.ok(r.snap && typeof r.rev === 'string')
+  const u = N.restore(f.dir, r.snap, { ...f.o(), rev: r.rev })
+  assert.equal(u.ok, true)
+  const labels = N.view(f.dir, { voicesFile: f.voicesFile }).labels
+  assert.equal(labels.find((l) => l.label === 'Speaker 1').name, null, 'the op is undone')
+  assert.equal(labels.find((l) => l.label === 'Speaker 2').name, 'Lena', 'the other window\'s write stays')
+  assert.equal(f.samplesOf('Lena').length, 1)
+  assert.deepEqual(f.samplesOf('Ruth'), [])
+  // The outside snapshot would have wiped it: that is why the op takes its own.
+  assert.equal(JSON.parse(outside.names || '{}').confirmed?.['Speaker 2'], undefined)
+  // No snapshot unless asked, and none on a refusal.
+  assert.equal(N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Tomas' }).snap, undefined)
+  assert.equal(N.confirm(f.dir, { ...f.o({ pass: 'ffffffffffffffff' }), label: 'Speaker 3', name: 'Sam', snap: true }).snap, undefined)
+})
