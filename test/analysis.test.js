@@ -541,8 +541,8 @@ test('analysis: summary.md carries no reference link and no bare URL either', { 
 test('analysis: run: the proposals are kept for the pass they were made for, even when a Transcribe again lands during the writes', { timeout: 10000 }, async () => {
   AN._resetFlagCache()
   const f = setup()
-  // The same speakers, other words: a new pass whose labels the old proposals would fit.
-  const again = ROWS.map(([speaker, start, end, text]) => ({ speaker, start, end, text: text + ' (again)' }))
+  // The same speakers, new times: a new pass whose labels the old proposals would fit.
+  const again = ROWS.map(([speaker, start, end, text]) => ({ speaker, start: start + 0.25, end: end + 0.25, text }))
   let swapped = false
   const { r } = await runWith(f, () => ({ out: envelope(GOOD()) }), {
     hooks: {
