@@ -801,3 +801,34 @@ test('host: a settings change reaches the open windows', async () => {
   f.settingsChanged({ prepareModel: 'opus', prepareEffort: 'high' })
   assert.deepEqual([lastPrep(ov).model, lastPrep(ov).effort], ['opus', 'high'])
 })
+
+test('host: Forget all voices refused (another window holds the voices) says so and claims nothing', async () => {
+  const logs = []
+  const N0 = require('../lib/naming')
+  const N = { ...N0, forgetAll: () => ({ ok: false, busy: true, message: K.BUSY_TEXT }) }
+  const f = setup({ logs, deps: { N } })
+  const pg = f.openPage()
+  await pg.send({ type: 'ready' })
+  await pg.send({ type: 'forgetVoices' })
+  assert.equal(pg.posted.filter((m) => m.type === 'refused').pop().reason, K.BUSY_TEXT)
+  assert.ok(!logs.some((l) => /forgot all voices/.test(l)))
+})
+
+test("host: a log line names an error's code, never its message (a path with a space in it)", async () => {
+  const logs = []
+  const err = () => Object.assign(new Error("EACCES: permission denied, open '/Users/sam smith/My Meetings/voices.json'"), { code: 'EACCES', syscall: 'open' })
+  const N0 = require('../lib/naming')
+  let views = 0
+  const N = { ...N0, forgetAll: () => { throw err() }, view: (...a) => { if (++views > 1) throw err(); return N0.view(...a) } }
+  const f = setup({ logs, deps: { N } })
+  const name = '2026-12-02_090000'
+  meeting(path.join(f.meetings, name), 4)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  await f.ccc(['names', name, '-'], { stdin: JSON.stringify([{ label: 'Speaker 2', name: 'Lena', quote: 'Line 1 about the budget.', time: 12 }]) })
+  const pg = f.openPage()
+  await pg.send({ type: 'ready' })
+  await pg.send({ type: 'forgetVoices' })
+  const errs = logs.filter((l) => /EACCES/.test(l))
+  assert.ok(errs.length >= 2, JSON.stringify(logs))
+  for (const l of logs) assert.doesNotMatch(l, /smith|My Meetings|permission denied/, l)
+})

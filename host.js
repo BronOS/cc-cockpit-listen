@@ -32,7 +32,7 @@ const R = require('./lib/recorder')
 const CLI = require('./lib/cli')
 const { LiveTail, LevelWatch } = require('./lib/live')
 const { hidden } = require('./lib/prompt')
-const { createWindows } = require('./lib/window')
+const { createWindows, errCode } = require('./lib/window')
 const K = require('./lib/lock')
 const { lastLines, lockHolder, oneLine } = require('./lib/files')
 
@@ -151,7 +151,7 @@ function createListen(ctx, deps = {}) {
     } catch (e) {
       // A view that is gone throws: forget it. Anything else (a message over 1 MiB) is a bug of ours: logged, and
       // the view stays.
-      if (typeof ctx.views === 'object' && ctx.views && typeof ctx.views.access === 'function' && ctx.views.access(view) !== undefined) log.warn('post: ' + why(e))
+      if (typeof ctx.views === 'object' && ctx.views && typeof ctx.views.access === 'function' && ctx.views.access(view) !== undefined) log.warn('post: ' + errCode(e))
       else views.delete(view)
     }
   }
@@ -368,7 +368,7 @@ function createListen(ctx, deps = {}) {
     if (ticking) return
     ticking = true
     tick()
-      .catch((e) => log.warn('tick: ' + why(e)))
+      .catch((e) => log.warn('tick: ' + errCode(e)))
       .finally(() => (ticking = false))
   }, deps.tickMs || TICK_MS)
   if (timer.unref) timer.unref()
@@ -463,7 +463,7 @@ function createListen(ctx, deps = {}) {
           const r = D.N.afterPass(dir, { voicesFile: voicesFile(), startedAt, home })
           if (!r.ok) log.info('names: ' + r.message)
         } catch (e) {
-          log.warn('names after the pass: ' + why(e))
+          log.warn('names after the pass: ' + errCode(e))
         }
         running.delete(dir)
         // A failed pass was about the transcript that is gone.
@@ -474,7 +474,7 @@ function createListen(ctx, deps = {}) {
         if (typeof ctx.notify === 'function') ctx.notify(`The transcript of ${D.M.dateText(name)} is ready.`, { title: 'Listen' }).catch(() => {})
       } else if (!res.busy) {
         lastError = `${D.M.dateText(name)}: ${res.message}`
-        log.warn('transcribe: ' + lastError)
+        log.warn('transcribe failed') // its text (the recorder's words, file names) is the panel's, never the log's
       }
       return res
     } catch (e) {
@@ -571,7 +571,7 @@ function createListen(ctx, deps = {}) {
       return r
     } catch (e) {
       passFailed.set(dir, why(e))
-      log.warn('pass: ' + why(e))
+      log.warn('pass: ' + errCode(e))
       return { ok: false, message: why(e) }
     } finally {
       stopping.signal.removeEventListener('abort', stop)
@@ -606,7 +606,7 @@ function createListen(ctx, deps = {}) {
     try {
       v = D.N.view(dir, { voicesFile: voicesFile() })
     } catch (e) {
-      log.warn('auto prepare: ' + why(e))
+      log.warn('auto prepare: ' + errCode(e))
     }
     const shown = v ? v.lines.filter((l) => !hidden(l)) : []
     const end = shown.length ? shown[shown.length - 1].end : 0
@@ -655,7 +655,7 @@ function createListen(ctx, deps = {}) {
     notesSent[name] = { count, at: now() }
     const names = Object.keys(notesSent).sort((a, b) => notesSent[b].at - notesSent[a].at)
     for (const n of names.slice(NOTES_SENT_MAX)) delete notesSent[n]
-    if (ctx.storage) await ctx.storage.set(KEY_NOTES_SENT, notesSent).catch((e) => log.warn('notes sent not kept: ' + why(e)))
+    if (ctx.storage) await ctx.storage.set(KEY_NOTES_SENT, notesSent).catch((e) => log.warn('notes sent not kept: ' + errCode(e)))
     toViews(meetingsMessage())
   }
   if (ctx.storage && typeof ctx.storage.get === 'function') {
@@ -837,7 +837,7 @@ function createListen(ctx, deps = {}) {
     keep(
       ctx.panels.onMessage(PANEL, (m, from) =>
         onPanel(m, from).catch((e) => {
-          log.warn('panel: ' + why(e))
+          log.warn('panel: ' + errCode(e))
           if (from && from.view && from.access === 'owner') notice(from.view, why(e), true)
         })
       )
@@ -925,7 +925,7 @@ function createListen(ctx, deps = {}) {
     } catch (e) {
       installError = why(e)
       await ctx.appStorage.set(KEY_INSTALL_ERROR, installError).catch(() => {})
-      log.warn('install: ' + installError)
+      log.warn('install failed: ' + errCode(e))
       return { ok: false, message: installError }
     } finally {
       installing = null
@@ -954,7 +954,9 @@ function createListen(ctx, deps = {}) {
     if (f.error) return { ok: false, message: f.error }
     const p = D.N.voicesPath(f.dir)
     if (m.type === 'forgetVoices') {
-      D.N.forgetAll(p, { home })
+      // Its own answer: refused while another window holds the voices file (nothing deleted), and then said so.
+      const r = D.N.forgetAll(p, { home })
+      if (!r || !r.ok) return { ok: false, message: (r && r.message) || 'The voices could not be forgotten.' }
       log.info('forgot all voices')
       return { ok: true }
     }
@@ -1036,7 +1038,7 @@ function createListen(ctx, deps = {}) {
             if (!res.ok && page === pg) pg.post({ type: 'refused', reason: oneLine(res.message, 400) })
             await pushPage(true)
           } catch (e) {
-            log.warn('settings page: ' + why(e))
+            log.warn('settings page: ' + errCode(e))
             if (page === pg) pg.post({ type: 'refused', reason: why(e) })
           }
         })
