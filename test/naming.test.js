@@ -457,20 +457,66 @@ test('naming: Forget all waits out a voices lock for a moment instead of answeri
   assert.equal(fs.existsSync(f.voicesFile), false)
 })
 
-test('naming: names.json written for another pass is not applied to this one (the reset after a pass could not run)', { timeout: 5000 }, () => {
+test('naming: a hand edit of the words keeps the names; a new pass whose reset could not run drops them', { timeout: 5000 }, () => {
   const f = setup()
   N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  N.suggest(f.dir, [{ label: 'Speaker 3', name: 'Tomas', time: 35 }])
   assert.equal(JSON.parse(f.names()).pass, f.pass, 'names.json carries its pass')
-  // Transcribe again: a new transcript (another pass), and the reset (afterPass) never ran.
-  const t = JSON.parse(fs.readFileSync(path.join(f.dir, 'transcript.json'), 'utf8'))
-  t[1].text = 'Ruth here, the quote is late, said again'
-  fs.writeFileSync(path.join(f.dir, 'transcript.json'), JSON.stringify(t))
-  const v = N.view(f.dir, { voicesFile: f.voicesFile })
+  const tx = path.join(f.dir, 'transcript.json')
+  const base = fs.readFileSync(tx, 'utf8')
+  const s1 = (v) => v.labels.find((l) => l.label === 'Speaker 1')
+  // A misheard word fixed by hand in transcript.json: the same pass, so every name stays and the next write keeps it.
+  const t = JSON.parse(base)
+  t[1].text = 'Ruth here, the quote is late, fixed by hand'
+  fs.writeFileSync(tx, JSON.stringify(t))
+  let v = N.view(f.dir, { voicesFile: f.voicesFile })
+  assert.equal(v.pass, f.pass)
+  assert.deepEqual([s1(v).name, s1(v).source], ['Ruth', 'confirmed'])
+  assert.equal(v.suggested.length, 1)
+  assert.equal(N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Tomas' }).ok, true)
+  v = N.view(f.dir, { voicesFile: f.voicesFile })
+  assert.deepEqual(v.labels.filter((l) => l.source === 'confirmed').map((l) => [l.label, l.name]), [['Speaker 1', 'Ruth'], ['Speaker 3', 'Tomas']])
+  // Transcribe again, and the reset after it (afterPass) never ran: new times, another pass. 'Speaker 1' may be
+  // another person now, so none of the old pass's names land on it.
+  const again = JSON.parse(fs.readFileSync(tx, 'utf8')).map((x) => ({ ...x, start: x.start + 0.25, end: x.end + 0.25 }))
+  fs.writeFileSync(tx, JSON.stringify(again))
+  v = N.view(f.dir, { voicesFile: f.voicesFile })
   assert.notEqual(v.pass, f.pass)
-  assert.equal(v.labels.find((l) => l.label === 'Speaker 1').source === 'confirmed', false, 'the old pass\'s name is not on the new label')
+  assert.ok(v.labels.every((l) => l.source !== 'confirmed'), 'the old pass\'s names are not on the new labels')
+  assert.deepEqual(v.suggested, [])
   // An unmarked names.json (from before the mark) is still read.
   const g = setup()
   fs.writeFileSync(path.join(g.dir, 'names.json'), JSON.stringify({ suggested: [], confirmed: { 'Speaker 1': 'Ruth' } }))
   N.relabel(g.dir, { voicesFile: g.voicesFile })
   assert.equal(N.view(g.dir, { voicesFile: g.voicesFile }).labels.find((l) => l.label === 'Speaker 1').name, 'Ruth')
+})
+
+test('naming: a tick taken back gives back the automatic sample of its own label only, while another label keeps its tick', { timeout: 5000 }, () => {
+  const f = setup()
+  // One person split into two labels, both named Ruth, a clip ticked under each.
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Ruth' })
+  const means = () => f.samplesOf('Ruth').filter((s) => s.start === undefined).map((s) => s.label).sort()
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: true }).ok, true)
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 6, on: true }).ok, true)
+  assert.deepEqual(means(), [])
+  // Speaker 1's tick taken back: Speaker 1 has no tick now and gets its mean back, though Ruth still has a tick
+  // (under Speaker 3, whose mean stays out).
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: false }).ok, true)
+  assert.deepEqual(means(), ['Speaker 1'])
+})
+
+test('naming: an op asked for its snapshot also gives the rev from before it, read under its locks', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
+  const o = { voicesFile: f.voicesFile }
+  const before = N.rev(f.dir, o)
+  const r = N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth', snap: true })
+  assert.equal(r.ok, true)
+  assert.equal(r.revBefore, before)
+  assert.notEqual(r.rev, before)
+  assert.equal(r.rev, N.rev(f.dir, o))
+  // Only with the snapshot, and never on a refusal.
+  assert.equal(N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Tomas' }).revBefore, undefined)
+  assert.equal(N.confirm(f.dir, { ...f.o({ pass: 'ffffffffffffffff' }), label: 'Speaker 3', name: 'Sam', snap: true }).revBefore, undefined)
 })

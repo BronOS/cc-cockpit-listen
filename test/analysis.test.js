@@ -541,8 +541,8 @@ test('analysis: summary.md carries no reference link and no bare URL either', { 
 test('analysis: run: the proposals are kept for the pass they were made for, even when a Transcribe again lands during the writes', { timeout: 10000 }, async () => {
   AN._resetFlagCache()
   const f = setup()
-  // The same speakers, other words: a new pass whose labels the old proposals would fit.
-  const again = ROWS.map(([speaker, start, end, text]) => ({ speaker, start, end, text: text + ' (again)' }))
+  // The same speakers, new times: a new pass whose labels the old proposals would fit.
+  const again = ROWS.map(([speaker, start, end, text]) => ({ speaker, start: start + 0.25, end: end + 0.25, text }))
   let swapped = false
   const { r } = await runWith(f, () => ({ out: envelope(GOOD()) }), {
     hooks: {
@@ -571,4 +571,21 @@ test('analysis: summary.md carries no e-mail autolink', { timeout: 5000 }, async
   const md = f.read('summary.md')
   assert.doesNotMatch(md, /[^\\]@/)
   assert.match(md, /sam\.lee\\@example\.invalid/)
+})
+
+test('analysis: names: only apostrophes join a word, other punctuation splits it; one letter holds unless it is an initial', { timeout: 5000 }, () => {
+  // Split on a dash, a hyphen, full-width punctuation.
+  assert.equal(AN.nameInLine('Lena', 'Well—Lena, go on'), true)
+  assert.equal(AN.nameInLine('Jean-Luc', 'Luc, your turn'), true)
+  assert.equal(AN.nameInLine('Jean-Luc', 'Jean-Luc, go ahead'), true)
+  assert.equal(AN.nameInLine('李伟', '好的，李伟。'), true)
+  // An apostrophe, straight or curly, joins: O'Brien stays one word.
+  assert.equal(AN.nameInLine("O'Brien", 'Thanks O’Brien.'), true)
+  assert.equal(AN.nameInLine('O’Brien', "Thanks O'Brien."), true)
+  assert.equal(AN.nameInLine("O'Brien", 'Oh, Brian is late'), false)
+  assert.equal(AN.nameInLine("O'Brien", 'O Brien'), false)
+  // One letter: an alphabet's initial never holds alone; a one-character Han name does.
+  assert.equal(AN.nameInLine('伟', '伟，你好'), true)
+  assert.equal(AN.nameInLine('J.', 'Just checking in'), false)
+  assert.equal(AN.nameInLine('Л.', 'Лена здесь'), false)
 })

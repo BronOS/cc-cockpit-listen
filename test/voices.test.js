@@ -484,7 +484,7 @@ test('voices: read limit: 200 people with 30 samples each read back whole', () =
   assert.ok(v.people.every((p) => p.samples.length === 30))
 })
 
-test('passId: the recorder\'s start, end, text and label per line; a relabel or a fix keeps it, a new pass changes it', () => {
+test('passId: the recorder\'s start, end and label per line; a relabel, a fix or a hand edit of the words keeps it, a new pass changes it', () => {
   const lines = [
     { speaker: 'Speaker 1', start: 0, end: 4, text: 'Hello all', label: 'Speaker 1' },
     { speaker: 'Me', start: 4, end: 6, text: 'Hi', label: 'Me' },
@@ -492,8 +492,12 @@ test('passId: the recorder\'s start, end, text and label per line; a relabel or 
   const id = V.passId(lines)
   assert.match(id, /^[0-9a-f]{16}$/)
   assert.equal(V.passId(lines.map((l) => ({ ...l, speaker: 'Ruth' }))), id, 'a name is not the pass')
-  assert.notEqual(V.passId([{ ...lines[0], text: 'Hello everyone' }, lines[1]]), id)
+  // The words are not the pass: a hand fix of a misheard word keeps the person's names (a new transcription moves the
+  // times, the labels or the number of lines).
+  assert.equal(V.passId([{ ...lines[0], text: 'Hello everyone' }, lines[1]]), id, 'the words are not the pass')
   assert.notEqual(V.passId([{ ...lines[0], label: 'Speaker 2' }, lines[1]]), id)
+  assert.notEqual(V.passId([{ ...lines[0], end: 4.1 }, { ...lines[1], start: 4.1 }]), id)
+  assert.notEqual(V.passId([lines[0]]), id)
 })
 
 test('the single-clip measurement script: numbers only, clean synthetic voices all named right', { timeout: 10000 }, () => {
