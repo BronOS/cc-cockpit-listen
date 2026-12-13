@@ -22,7 +22,7 @@ test('lock: a second holder of a meeting\'s edit lock is refused as busy, and th
     return 'outer'
   })
   assert.equal(r, 'outer')
-  assert.deepEqual(inner, { ok: false, busy: true, message: K.BUSY_TEXT })
+  assert.deepEqual(inner, { ok: false, busy: true, reason: 'busy', message: K.BUSY_TEXT })
   assert.equal(K.withEdit(home, dir, () => 'again'), 'again')
   // Another meeting's lock is another lock.
   K.withEdit(home, dir, () => assert.equal(K.withEdit(home, path.join(home, 'other'), () => 'free'), 'free'))

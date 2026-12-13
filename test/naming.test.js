@@ -238,13 +238,13 @@ test('naming: rejected until a new pass, in suggest and in the view; a reject dr
 test('naming: undo restores names.json and this meeting\'s samples only; any later change makes it stale', { timeout: 5000 }, () => {
   const f = setup()
   N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
-  const namesBefore = f.names()
-  const snap = N.snapshot(f.dir, f.voicesFile)
-  const r = N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
-  // Meanwhile another meeting (another window) adds a sample to the folder's voices.json.
+  // Another meeting's sample, there before the op.
   const v = f.vjson()
   v.people.push(otherSample('Sam', of.sam))
   fs.writeFileSync(f.voicesFile, JSON.stringify(v))
+  const namesBefore = f.names()
+  const snap = N.snapshot(f.dir, f.voicesFile)
+  const r = N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
   const u = N.restore(f.dir, snap, { ...f.o(), rev: r.rev })
   assert.equal(u.ok, true)
   assert.equal(f.names(), namesBefore)
@@ -259,6 +259,14 @@ test('naming: undo restores names.json and this meeting\'s samples only; any lat
   const s = N.restore(f.dir, snap2, { ...f.o(), rev: r2.rev })
   assert.deepEqual([s.ok, s.stale, s.reason], [false, true, 'stale'])
   assert.equal(N.view(f.dir, { voicesFile: f.voicesFile }).labels.find((l) => l.label === 'Speaker 3').name, 'Tomas')
+  // Stale too: another meeting (another window) writes the folder's voices.json after the op.
+  const snap3 = N.snapshot(f.dir, f.voicesFile)
+  const r3 = N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
+  const w = f.vjson()
+  w.people.push(otherSample('Tomas', of.tomas))
+  fs.writeFileSync(f.voicesFile + '.tmp', JSON.stringify(w))
+  fs.renameSync(f.voicesFile + '.tmp', f.voicesFile)
+  assert.equal(N.restore(f.dir, snap3, { ...f.o(), rev: r3.rev }).reason, 'stale')
 })
 
 test('naming: view: clips longest first, at most 8 plus every ticked one, with measured and ticked', { timeout: 5000 }, () => {
@@ -336,4 +344,40 @@ test('naming: unticking a clip that is not ticked answers the person\'s count', 
   N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
   N.tick(f.dir, { ...f.o(), index: 1, on: true })
   assert.deepEqual(pick(N.tick(f.dir, { ...f.o(), index: 3, on: false })), { ok: true, count: 1 })
+})
+
+test('naming: undo is stale after another window forgets the person (their voiceprint never comes back)', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  assert.ok(f.samplesOf('Ruth').length)
+  // Forget this name here: the op this window could undo.
+  const snap = N.snapshot(f.dir, f.voicesFile)
+  const r = N.forget(f.dir, { ...f.o(), label: 'Speaker 1' })
+  assert.equal(r.ok, true)
+  // Another window: Forget person, then Forget all.
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
+  const snap2 = N.snapshot(f.dir, f.voicesFile)
+  const r2 = N.forget(f.dir, { ...f.o(), label: 'Speaker 2' })
+  N.forgetPerson(f.voicesFile, 'Ruth', { home: f.home })
+  const u = N.restore(f.dir, snap, { ...f.o(), rev: r.rev })
+  assert.deepEqual([u.ok, u.reason], [false, 'stale'])
+  assert.deepEqual(f.samplesOf('Ruth'), [])
+  N.forgetAll(f.voicesFile, { home: f.home })
+  const u2 = N.restore(f.dir, snap2, { ...f.o(), rev: r2.rev })
+  assert.deepEqual([u2.ok, u2.reason], [false, 'stale'])
+  assert.equal(fs.existsSync(f.voicesFile), false, 'Forget all stays forgotten')
+})
+
+test('naming: Forget all takes the voices lock (busy while another window writes voices.json)', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  const inner = K.withVoices(f.home, f.folder, () => N.forgetAll(f.voicesFile, { home: f.home }))
+  assert.deepEqual([inner.ok, inner.busy, inner.reason], [false, true, 'busy'])
+  assert.ok(fs.existsSync(f.voicesFile))
+  assert.equal(N.forgetAll(f.voicesFile, { home: f.home }).ok, true)
+  assert.equal(fs.existsSync(f.voicesFile), false)
+  // Forget person answers busy the same way.
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
+  const p = K.withVoices(f.home, f.folder, () => N.forgetPerson(f.voicesFile, 'Lena', { home: f.home }))
+  assert.deepEqual([p.ok, p.reason], [false, 'busy'])
 })
