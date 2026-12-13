@@ -103,7 +103,7 @@
       for (const x of times) {
         const l = view.labels.find((y) => y.label === x.label)
         const name = shown(x.label)
-        const b = btn(doc, 'ri', () => on.speaker && on.speaker(x.label, b), { title: x.label === 'Me' ? 'Your microphone' : 'Name this speaker' },
+        const b = btn(doc, 'ri', () => on.speaker && on.speaker(x.label, b), { title: x.label === 'Me' ? 'Your microphone' : 'Name this speaker', 'data-label': x.label },
           el(doc, 'span', { class: 'dot c' + colourOf(view, x.label), 'aria-hidden': 'true' }),
           el(doc, 'span', { class: 'g' + (/\?$/.test(name) ? ' sg' : '') }, name),
           el(doc, 'span', { class: 'n' }, mmss(x.seconds) + (l && l.name && l.source === 'confirmed' ? ' ✓' : '')))

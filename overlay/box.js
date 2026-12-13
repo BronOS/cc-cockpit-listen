@@ -83,7 +83,9 @@
   function tickState(view, label, clip) {
     if (!view.audio || !view.recognise || !view.measured) return { show: false }
     if (clip.ticked) return { show: true, can: true }
-    if (!(clip.end - clip.start >= MIN_SAMPLE_S)) return { show: true, can: false, short: true, why: Math.floor(clip.end - clip.start) + ' s · too short', title: 'Under 5 s: too short to be a clean sample. Play it, or move it to the right speaker.' }
+    // The host's rule, in milliseconds: 5.1 − 0.1 is 4.999… in floating point, and a 5 s clip is long enough.
+    const ms = Math.round((clip.end - clip.start) * 1000)
+    if (!(ms >= MIN_SAMPLE_S * 1000)) return { show: true, can: false, short: true, why: Math.floor(ms / 1000) + ' s · too short', title: 'Under 5 s: too short to be a clean sample. Play it, or move it to the right speaker.' }
     if (clip.measured === false) return { show: true, can: false, why: 'no voiceprint', title: 'This line has no voiceprint.' }
     const l = labelRow(view, label)
     if (!l || !l.name) return { show: true, can: false, why: 'Name this speaker first', title: 'A sample belongs to a person: name this speaker first.' }
@@ -143,28 +145,60 @@
     return b
   }
 
-  /** Puts a popover under (or above) the element clicked, inside the window. */
+  /** The anchor's box, or null when it has none: gone from the page (a redrawn rail, a closed menu) measures 0 × 0. */
+  function rectOf(anchor) {
+    const r = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null
+    return r && (r.width > 0 || r.height > 0) ? r : null
+  }
+
+  /**
+   * Puts a popover under (or above) the element clicked, inside the window. An anchor that left the page has no place
+   * to go by: the popover is centred, never pinned to the frame's top-left corner over the player.
+   */
   function place(doc, pop, anchor) {
     doc.body.appendChild(pop)
     const win = doc.defaultView || {}
-    const r = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null
-    if (!r) return
     const w = pop.offsetWidth || 420
     const h = pop.offsetHeight || 300
     const vw = win.innerWidth || 1000
     const vh = win.innerHeight || 800
+    const r = rectOf(anchor)
+    if (!r) {
+      pop.style.left = Math.max(8, Math.round((vw - w) / 2)) + 'px'
+      pop.style.top = Math.max(8, Math.round((vh - h) / 3)) + 'px'
+      return
+    }
     pop.style.left = Math.max(8, Math.min(vw - w - 8, r.left)) + 'px'
     pop.style.top = (r.bottom + h + 8 < vh ? r.bottom + 6 : Math.max(8, r.top - h - 6)) + 'px'
   }
 
+  /** Every element under n, in document order. */
+  function* walk(n) {
+    for (const c of Array.from(n.childNodes || [])) {
+      if (c.nodeType !== 1) continue
+      yield c
+      yield* walk(c)
+    }
+  }
+  /** What a control in the box is, across a redraw: its clip row, its tag and its text or type. */
+  function controlKey(e, top) {
+    let row = e
+    while (row && row !== top && !(row.getAttribute && row.getAttribute('data-i') !== null)) row = row.parentNode
+    const i = row && row !== top && row.getAttribute ? row.getAttribute('data-i') : ''
+    const tag = String(e.tagName || '').toUpperCase()
+    return i + '|' + tag + '|' + (tag === 'INPUT' ? e.getAttribute('type') : e.textContent)
+  }
+
   /**
-   * The box. opts: { doc, on: { name(x), fix(x), tick(x), forget(x), playClip(i), toast(text) } }.
+   * The box. opts: { doc, on: { name(x), fix(x), tick(x), forget(x), playClip(i), toast(text) }, pass() }.
    * open(view, label, lineIndex | null, anchor, { playing }) draws it (Me has no box: a toast says why);
-   * menu(view, line, anchor) is the row's "This line was…" list. close() removes both.
+   * menu(view, line, anchor) is the row's "This line was…" list. close() removes both. pass() is the transcript shown
+   * now: a box or menu opened on another one sends nothing (its line numbers name other lines there).
    */
   function create(opts) {
     const doc = opts.doc
     const on = opts.on || {}
+    const passNow = typeof opts.pass === 'function' ? opts.pass : () => undefined
     let pop = null
     let menuEl = null
     let current = null
@@ -177,8 +211,17 @@
       current = null
     }
 
+    /** A click on a box or menu opened on another transcript: nothing is sent, and the person is told why. */
+    function stale(pass) {
+      if (typeof opts.pass !== 'function' || pass === passNow()) return false
+      close()
+      on.toast && on.toast('The transcript changed since this opened: open it again.')
+      return true
+    }
+
     function menu(view, line, anchor, after) {
       if (menuEl) menuEl.remove()
+      const pass = view && view.pass
       const m = el(doc, 'div', { class: 'menu', role: 'menu', 'aria-label': 'This line was' }, el(doc, 'div', { class: 'lbl' }, 'This line was…'))
       for (const c of reassignChoices(view, line)) {
         if (c.sep) {
@@ -186,9 +229,14 @@
           continue
         }
         m.appendChild(btn(doc, c.label, '', () => {
+          if (stale(pass)) return
           close()
-          if (c.newName) open(view, currentLabel(view, line) || line.label, line.i, anchor, { newName: true })
-          else on.fix && on.fix({ index: line.i, to: c.to })
+          if (c.newName) {
+            // From the speaker the line is under now; a line moved to a name with no speaker here is named alone.
+            const own = currentLabel(view, line)
+            if (own) open(view, own, line.i, anchor, { newName: true })
+            else openLine(view, line, anchor)
+          } else on.fix && on.fix({ index: line.i, to: c.to })
           if (after) after()
         }, { role: 'menuitem' }))
       }
@@ -197,14 +245,47 @@
       return m
     }
 
-    function open(view, label, lineIndex, anchor, o) {
+    /** New name… for a line under no speaker of this meeting (moved to a name alone): it names that line only. */
+    function openLine(view, line, anchor) {
       close()
-      const x = o || {}
-      if (label === 'Me') {
-        on.toast && on.toast('“Me” is your microphone. A wrong line: its ⋯ › Not me: the call\'s echo')
-        return null
+      const pass = view && view.pass
+      const box = el(doc, 'div', { class: 'pop box', role: 'dialog', 'aria-label': 'Name this line' })
+      box.appendChild(el(doc, 'h3', {}, 'This line', el(doc, 'span', { class: 'subtle' }, '  · now ' + String(line.speaker || ''))))
+      const input = el(doc, 'input', { type: 'text', placeholder: 'Name, e.g. Tomas', 'aria-label': 'Name', maxlength: '80' })
+      const err = el(doc, 'p', { class: 'cc-error-line', role: 'alert', hidden: true })
+      const apply = () => {
+        if (stale(pass)) return
+        const name = String(input.value || '').trim()
+        if (!name) {
+          err.textContent = 'Type a name first.'
+          err.hidden = false
+          input.focus()
+          return
+        }
+        close()
+        on.name && on.name({ index: line.i, name })
       }
-      current = { label, lineIndex, anchor, o: x, typed: typeof x.value === 'string' ? x.value : null, input: null, list: null }
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          apply()
+        }
+      })
+      box.appendChild(el(doc, 'div', { class: 'nm' }, input))
+      box.appendChild(el(doc, 'div', { class: 'apply' }, btn(doc, 'This line only', 'cc-primary', apply)))
+      box.appendChild(err)
+      box.appendChild(el(doc, 'div', { class: 'foot' }, el(doc, 'span', { class: 'grow' }), btn(doc, 'Close', 'cc-ghost', close)))
+      pop = box
+      current = { label: null, lineIndex: line.i, anchor, o: {}, typed: null, input, list: null, pass }
+      place(doc, box, anchor)
+      input.focus()
+      return box
+    }
+
+    /** The box's content for one speaker; sets `current`. */
+    function build(view, label, lineIndex, anchor, x) {
+      const pass = view && view.pass
+      current = { label, lineIndex, anchor, o: x, typed: typeof x.value === 'string' ? x.value : null, input: null, list: null, pass }
       const l = labelRow(view, label)
       const shown = shownName(view, label)
       const sug = suggestionOf(view, label)
@@ -223,6 +304,7 @@
       current.input = input
       const err = el(doc, 'p', { class: 'cc-error-line', role: 'alert', hidden: true })
       const apply = (every) => {
+        if (stale(pass)) return
         const name = String(input.value || '').trim()
         if (!name) {
           err.textContent = 'Type a name first.'
@@ -254,7 +336,10 @@
           else if (ts.show) {
             const cb = el(doc, 'input', { type: 'checkbox', disabled: ts.can ? null : true })
             cb.checked = !!c.ticked
-            cb.addEventListener('change', () => on.tick && on.tick({ index: c.i, on: !!cb.checked }))
+            cb.addEventListener('change', () => {
+              if (stale(pass)) return
+              on.tick && on.tick({ index: c.i, on: !!cb.checked })
+            })
             tick = el(doc, 'label', { title: ts.title || null }, cb, ts.why === 'no voiceprint' && !c.ticked ? ts.why : 'Use as sample')
           }
           const row = el(doc, 'div', { class: 'clip' + (x.playing === c.i ? ' playing' : ''), 'data-i': c.i },
@@ -276,50 +361,61 @@
       box.appendChild(el(doc, 'div', { class: 'foot' },
         el(doc, 'span', { class: 'grow subtle small' }, 'Everything here applies on click; Undo is in the toast.'),
         l && l.name ? btn(doc, 'Forget this name', 'cc-danger', () => {
+          if (stale(pass)) return
           close()
           on.forget && on.forget({ label })
         }) : null,
         btn(doc, 'Close', 'cc-ghost', close)))
+      return box
+    }
+
+    function open(view, label, lineIndex, anchor, o) {
+      close()
+      const x = o || {}
+      if (label === 'Me') {
+        on.toast && on.toast('“Me” is your microphone. A wrong line: its ⋯ › Not me: the call\'s echo')
+        return null
+      }
+      const box = build(view, label, lineIndex, anchor, x)
       pop = box
-      if (x.at) {
-        // Drawn again where it was: the element first clicked may be gone (a redrawn rail, a closed menu).
-        doc.body.appendChild(box)
-        box.style.left = x.at.left
-        box.style.top = x.at.top
-      } else place(doc, box, anchor)
-      if (x.refresh) {
-        if (x.at && x.at.scroll && current.list) current.list.scrollTop = x.at.scroll
-        if (x.at && x.at.typing) input.focus()
-      } else if (!input.value || x.newName) input.focus()
+      place(doc, box, anchor)
+      if (!current.input.value || x.newName) current.input.focus()
       return box
     }
 
     /**
      * The view changed (a name held, a tick landed or was refused, another window named someone): the open box is drawn
-     * again from it, at the same speaker and place, keeping what the person typed.
+     * again from it in place. The same element stays where it is with what the person typed, its clip list's scroll,
+     * the control that had the focus, and a "Not this speaker…" list open beside it.
      */
     function refresh(view, extra) {
-      if (!pop || !current) return null
+      if (!pop || !current || current.label === null) return null
       const c = current
-      const at = { left: pop.style.left, top: pop.style.top, scroll: c.list ? c.list.scrollTop : 0, typing: !!c.input && doc.activeElement === c.input }
-      const o = Object.assign({}, c.o, extra || {}, { refresh: true, at })
+      const active = doc.activeElement
+      let key = null
+      for (const e of walk(pop)) if (e === active) key = controlKey(e, pop)
+      const scroll = c.list ? c.list.scrollTop : 0
+      const o = Object.assign({}, c.o, extra || {})
       if (typeof c.typed === 'string') o.value = c.typed
       else delete o.value
-      return open(view, c.label, c.lineIndex, c.anchor, o)
+      const fresh = build(view, c.label, c.lineIndex, c.anchor, o)
+      pop.setAttribute('aria-label', fresh.getAttribute('aria-label'))
+      pop.replaceChildren(...Array.from(fresh.childNodes))
+      if (current.list) current.list.scrollTop = scroll
+      if (key) for (const e of walk(pop)) if (controlKey(e, pop) === key) {
+        e.focus()
+        break
+      }
+      return pop
     }
 
     /** The clip playing changed (the player's clip): mark its row. */
     function playing(i) {
       if (!pop) return
-      const walk = (n) => {
-        for (const c of n.childNodes) {
-          if (c.nodeType !== 1) continue
-          const cls = c.getAttribute('class') || ''
-          if (/(^| )clip( |$)/.test(cls)) c.setAttribute('class', 'clip' + (String(i) === c.getAttribute('data-i') ? ' playing' : ''))
-          else walk(c)
-        }
+      for (const c of walk(pop)) {
+        const cls = c.getAttribute('class') || ''
+        if (/(^| )clip( |$)/.test(cls)) c.setAttribute('class', 'clip' + (String(i) === c.getAttribute('data-i') ? ' playing' : ''))
       }
-      walk(pop)
     }
 
     return { open, menu, close, refresh, playing, isOpen: () => !!pop || !!menuEl, current: () => current }
