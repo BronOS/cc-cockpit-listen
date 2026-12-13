@@ -1235,3 +1235,23 @@ test('ui: New name… in a Not this speaker… list kept open across a redraw re
   const now = dialogs(D, doc).find((e) => /^Speaker /.test(e.getAttribute('aria-label') || ''))
   assert.equal(now.getAttribute('aria-label'), 'Speaker Sam', 'the speaker the line is under now')
 })
+
+test('ui: an answer that changed nothing and brings no Undo leaves the standing toast and its Undo', async () => {
+  const { doc, session, D } = await page()
+  session.set({ ...session.state(), view: NAMED })
+  session.emit('delta', { pass: 'p1', lines: [2, 3], labels: true, suggested: true })
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'u1' } })
+  assert.ok(D.button(toastEl(D, doc), 'Undo'))
+  // Enter in the box that already holds "Lena": the host changes nothing and answers with no Undo.
+  session.emit('done', { req: 2, kind: 'name', ok: true, text: 'Speaker 2 is Lena' })
+  const t = toastEl(D, doc)
+  assert.ok(D.button(t, 'Undo'), 'the Undo still stands')
+  D.button(t, 'Undo').click()
+  assert.deepEqual(session.calls.at(-1), ['undo', 'u1'])
+  // Positive control: an answer after a real change, even with no Undo, is shown.
+  session.emit('done', { req: 3, kind: 'name', ok: true, text: 'Speaker 2 is Lena' })
+  session.set({ ...session.state(), view: VIEW })
+  session.emit('delta', { pass: 'p1', lines: [2, 3], labels: true })
+  session.emit('done', { req: 4, kind: 'forget', ok: true, text: 'Forgot Lena' })
+  assert.match(toastEl(D, doc).textContent, /Forgot Lena/)
+})
