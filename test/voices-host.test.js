@@ -479,3 +479,17 @@ test("an action that changes nothing answers with no Undo and leaves the last on
   assert.equal(u.ok, true, u.text)
   assert.ok(!f.json('names.json').confirmed['Speaker 1'], "Sam's Undo still undoes Sam")
 })
+
+for (const recognise of [true, false]) {
+  test(`one person split into two speakers: confirming one again never offers the other's Undo (Recognise voices ${recognise ? 'on' : 'off'})`, async () => {
+    const f = setup({ recognise })
+    await f.ccc(['names', A, '-'], { stdin: JSON.stringify(PROPOSALS) })
+    const first = await f.name('Speaker 4', 'Lena')
+    assert.ok(first.undo, first.text)
+    const second = await f.name('Speaker 1', 'Lena')
+    assert.ok(second.undo && second.undo.op !== first.undo.op, second.text)
+    const again = await f.name('Speaker 4', 'Lena')
+    assert.equal(again.ok, true, again.text)
+    assert.equal(again.undo, undefined, "Speaker 1's Undo is not Speaker 4's")
+  })
+}
