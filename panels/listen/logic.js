@@ -159,6 +159,16 @@ function openMessage(hit, row, query) {
   return m
 }
 
-const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, meetingTitle, meetingChip, namesText, notesSentText, markParts, noHitsText, openMessage }
+/**
+ * The live lines worth drawing: each { start, speaker, text } with a finite start and string speaker and text. A
+ * message is the host's, but one malformed line must cost only itself, never the drawing of the rest (a number or an
+ * object as text would throw where the line is built).
+ */
+function liveLines(list) {
+  if (!Array.isArray(list)) return []
+  return list.filter((l) => l && typeof l === 'object' && Number.isFinite(l.start) && typeof l.speaker === 'string' && typeof l.text === 'string')
+}
+
+const api = { liveLines, clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, meetingTitle, meetingChip, namesText, notesSentText, markParts, noHitsText, openMessage }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.ListenLogic = api

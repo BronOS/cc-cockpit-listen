@@ -156,3 +156,11 @@ test('panel: search hits: marks cut the text, a hit row opens the window at its 
   assert.deepEqual(P.openMessage(hit, { i: 42, t: 75 }, 'invoices'), { type: 'open', name: '2026-12-11_093000', index: 42, query: 'invoices' })
   assert.deepEqual(P.openMessage(hit, null, 'x'.repeat(300)), { type: 'open', name: '2026-12-11_093000', query: 'x'.repeat(200) })
 })
+
+test('panel: live lines: one that is not a well-formed line is skipped, never drawn', () => {
+  const good = { start: 3, speaker: 'Me', text: 'Hello there.' }
+  const kept = P.liveLines([good, { start: 4, speaker: 'Them', text: 42 }, { start: 5, speaker: 'Them', text: { x: 1 } }, null, 'x', { start: 'no', speaker: 'Me', text: 'a' }, { start: 6, speaker: null, text: 'b' }, { start: 7, speaker: 'Them', text: '' }])
+  assert.deepEqual(kept, [good, { start: 7, speaker: 'Them', text: '' }])
+  assert.deepEqual(P.liveLines('junk'), [])
+  assert.deepEqual(P.liveLines(undefined), [])
+})
