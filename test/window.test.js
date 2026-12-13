@@ -668,3 +668,25 @@ test('window: a window keeps the voices file it opened with; a closing window ta
   assert.equal(s.data.calls.length, n, 'nothing ran')
   assert.deepEqual([lastDone(ov, 'c1').req, lastDone(ov, 'c1').reason], [2, 'gone'])
 })
+
+test('window: a reload keeps the voices file; a closing window reads nothing more and starts no pass', async () => {
+  const s = setup()
+  const ov = await opened(s)
+  const seen = []
+  const view0 = s.data.N.view
+  s.data.N.view = (dir, opts) => (seen.push(opts.voicesFile), view0(dir, opts))
+  let started = 0
+  s.facts.prepare = () => (started++, { ok: true })
+  s.live.voicesFile = '/elsewhere/voices.json' // a new meetings folder, the window not closed yet
+  s.win.reload(path.join('/m', A))
+  assert.deepEqual(seen, ['/m/voices.json'])
+  // The app ends the overlay a moment after close() (the copies are still connected meanwhile).
+  const close = ov.handle.close
+  ov.handle.close = () => setImmediate(close)
+  s.win.closeAll()
+  s.win.reload(path.join('/m', A))
+  s.win.settingsChanged()
+  ov.button('prepare', OWNER)
+  assert.deepEqual(seen, ['/m/voices.json'], 'nothing read after the close')
+  assert.equal(started, 0)
+})
