@@ -218,7 +218,10 @@ test('names: one short plain line, never a label; proposals checked', () => {
   assert.deepEqual(V.checkName('  Sam '), { name: 'Sam' })
   for (const bad of ['', '   ', 'Me', 'me', 'Speaker 3', 'speaker3', 'Others', 'x'.repeat(61), 'Sa\nm', 'Sam' + RLO, 'Sa' + ZWSP + 'm', 'Sam\u0007', 42, null]) assert.ok(V.checkName(bad).error, JSON.stringify(bad))
   assert.equal(V.checkName('Аня Ü').name, 'Аня Ü')
-  assert.deepEqual(V.checkSuggestion({ label: 'Speaker 4', name: 'Lena', quote: ' Lena,\n anything' + RLO + '  from you? ', time: 76.04 }).value, { label: 'Speaker 4', name: 'Lena', quote: 'Lena, anything from you?', time: 76 })
+  assert.deepEqual(V.checkSuggestion({ label: 'Speaker 4', name: 'Lena', quote: ' Lena,\n anything' + RLO + '  from you? ', time: 76.04 }).value, { label: 'Speaker 4', name: 'Lena', quote: 'Lena, anything from you?', time: 76, line: null })
+  assert.equal(V.checkSuggestion({ label: 'Speaker 4', name: 'Lena', time: 1, line: 12 }).value.line, 12)
+  assert.equal(V.checkSuggestion({ label: 'Speaker 4', name: 'Lena', time: 1, line: -1 }).value.line, null)
+  assert.equal(V.checkSuggestion({ label: 'Speaker 4', name: 'Lena', time: 1, line: 1.5 }).value.line, null)
   assert.equal(V.checkSuggestion({ label: 'Speaker 4', name: 'Lena', quote: 'q'.repeat(500), time: 1 }).value.quote.length, V.QUOTE_MAX)
   for (const bad of [{ label: 'Me', name: 'Lena', time: 1 }, { label: 'Speaker 4', name: 'Me', time: 1 }, { label: 'Speaker 4', name: 'Lena', time: '01:16' }, { label: 'Speaker 4', name: 'Lena', time: -1 }, { label: 'Speaker 4', name: 'Lena', quote: 5, time: 1 }, []]) {
     assert.ok(V.checkSuggestion(bad).error, JSON.stringify(bad))
@@ -253,16 +256,17 @@ test('malformed files never throw: a bad transcript is unusable, a stale speaker
       ],
     })
   )
-  assert.deepEqual(vs.people.map((p) => [p.name, p.samples.length]), [['Sam', 10]], 'one person per name, newest 10, bad ones dropped')
-  assert.equal(vs.people[0].samples[0].at, 21)
+  assert.deepEqual(vs.people.map((p) => [p.name, p.samples.length]), [['Sam', 13]], 'one person per name, bad ones dropped')
+  // Newest meeting first, then the newest click.
+  assert.deepEqual([vs.people[0].samples[0].meeting, vs.people[0].samples[0].at], ['2026-12-05_093015', 21])
 
   const n = V.parseNames(JSON.stringify({ suggested: [{ label: 'Speaker 1', name: 'Sam', quote: 'q', time: 3 }, { label: 'Speaker 9', name: 'X', time: 1 }, { label: 'Speaker 1', name: 'Me', time: 1 }], confirmed: { 'Speaker 1': 'Sam', 'Speaker 2': null, 'Speaker 3': 'Speaker 4', Me: 'X' } }), ['Speaker 1', 'Speaker 2', 'Speaker 3'])
   assert.deepEqual(n.suggested.map((s) => s.name), ['Sam'])
   assert.deepEqual(n.confirmed, { 'Speaker 1': 'Sam', 'Speaker 2': null })
-  assert.deepEqual(V.parseNames('[]'), { suggested: [], confirmed: {}, applied: null, lines: {} })
+  assert.deepEqual(V.parseNames('[]'), { suggested: [], confirmed: {}, applied: null, lines: {}, rejected: [] })
 })
 
-test('samples: a meeting\'s label gives one sample, taken back from whoever had it; newest 10 per person', () => {
+test('samples: a meeting\'s label gives one sample, taken back from whoever had it; at most 30 per person', () => {
   let v = { model: null, people: [] }
   const s = { seconds: 5, voiceprint: of.sam }
   v = V.withSample(v, 'Sam', s, { meeting: '2026-12-04_093015', label: 'Speaker 1', at: 1, model: 'wespeaker_v2' })
@@ -270,12 +274,12 @@ test('samples: a meeting\'s label gives one sample, taken back from whoever had 
   // Renamed: the same meeting and label now belong to Tomas only.
   v = V.withSample(v, 'Tomas', s, { meeting: '2026-12-04_093015', label: 'Speaker 1', at: 2, model: 'wespeaker_v2' })
   assert.deepEqual(v.people.map((p) => [p.name, p.samples.length]), [['Tomas', 1]])
-  for (let i = 0; i < 12; i++) v = V.withSample(v, 'tomas', s, { meeting: '2026-12-04_093015', label: 'Speaker ' + (i + 2), at: 10 + i, model: 'wespeaker_v2' })
-  assert.deepEqual(v.people.map((p) => [p.name, p.samples.length, p.samples[0].at]), [['tomas', 10, 21]])
-  assert.equal(V.withoutSample(v, '2026-12-04_093015', 'Speaker 13').people[0].samples.length, 9)
+  for (let i = 0; i < 32; i++) v = V.withSample(v, 'tomas', s, { meeting: '2026-12-04_093015', label: 'Speaker ' + (i + 2), at: 10 + i, model: 'wespeaker_v2' })
+  assert.deepEqual(v.people.map((p) => [p.name, p.samples.length, p.samples[0].at]), [['tomas', 30, 41]])
+  assert.equal(V.withoutSample(v, '2026-12-04_093015', 'Speaker 33').people[0].samples.length, 29)
   assert.deepEqual(V.withoutPerson(v, 'TOMAS').people, [])
   const text = V.voicesText(v)
-  assert.deepEqual(V.parseVoices(text).people[0].samples.length, 10, 'voicesText reads back')
+  assert.deepEqual(V.parseVoices(text).people[0].samples.length, 30, 'voicesText reads back')
 })
 
 // ---------- "Me" lines by voice (design-voices.md §7) ----------
@@ -350,10 +354,12 @@ test('Me by voice: the person\'s fixes win: "me" keeps a voice-hidden line, "ech
   assert.equal(r.lines[3], null)
   r = V.match({ ...m, people: [], confirmed: {}, fixes: { 0: 'echo', 2: 'me' } })
   assert.deepEqual(r.lines[0], { hidden: true, fixed: true })
-  assert.equal(r.lines[2], null, "'me' on another speaker's line is ignored")
+  // The person's correction: Me is in every re-assign menu, so 'me' on another speaker's line moves it to Me.
+  assert.deepEqual(r.lines[2], { name: 'Me', fixed: true })
   const md = V.renderMarkdown({ lines: V.relabel(m.lines, r), result: r, session: null })
   assert.match(md, /^Left out: 1 "Me" line in the voice/m)
-  assert.match(md, /^Corrected by hand: 1 "Me" line removed as the call's echo$/m)
+  assert.match(md, /^Corrected by hand: 1 line moved to another speaker, 1 "Me" line removed as the call's echo$/m)
+  assert.match(md, /^\[00:12\] \*\*Me:\*\* line 2$/m)
 })
 
 test('speakers.json `me`: read with the EchoGate score; an entry on a line that is not Me means another pass', () => {
@@ -381,4 +387,137 @@ test('Me by voice: echo EchoGate scored as clear never becomes the person\'s voi
   for (let k = 0; k < 6; k++) rows.push(['Me', 4, print({ sam: 0.9, ruth: 0.1 }), 0.9])
   const e = V.echoLines(meMeeting(rows))
   assert.deepEqual([...e.keys()], [5, 6, 7, 8, 9, 10])
+})
+
+// ---------- 0.5: clip samples ----------
+
+const M1 = '2026-12-01_090000'
+const M2 = '2026-12-04_093015'
+const M3 = '2026-12-08_100000'
+const PA = 'aaaaaaaaaaaaaaaa'
+const PB = 'bbbbbbbbbbbbbbbb'
+
+test('voices: clip samples: a tick is its own sample keyed by meeting, pass and clip times; it reads back', () => {
+  let v = { model: null, people: [] }
+  v = V.withSample(v, 'Ruth', { seconds: 20, voiceprint: of.ruth }, { meeting: M2, pass: PA, label: 'Speaker 2', at: 1, model: 'wespeaker_v2' })
+  v = V.withTick(v, 'Ruth', { seconds: 6, voiceprint: of.ruth }, { meeting: M2, pass: PA, label: 'Speaker 2', start: 10, end: 16.5, at: 2, model: 'wespeaker_v2' })
+  // A tick replaces the person's automatic mean in that meeting's pass.
+  assert.deepEqual(v.people[0].samples.map((s) => [s.start, s.end]), [[10, 16.5]])
+  const back = V.parseVoices(V.voicesText(v))
+  assert.deepEqual(back.people[0].samples.map((s) => [s.meeting, s.pass, s.label, s.start, s.end, s.seconds]), [[M2, PA, 'Speaker 2', 10, 16.5, 6]])
+  assert.deepEqual(V.ticksOf(back, M2, PA), [{ name: 'Ruth', label: 'Speaker 2', start: 10, end: 16.5 }])
+  // The same clip ticked again is one sample, not two.
+  v = V.withTick(v, 'Ruth', { seconds: 6, voiceprint: of.ruth }, { meeting: M2, pass: PA, label: 'Speaker 2', start: 10, end: 16.5, at: 3, model: 'wespeaker_v2' })
+  assert.equal(v.people[0].samples.length, 1)
+  // Unticked: the clip is gone, other ticks stay; the mean does not come back by itself (the caller adds it).
+  v = V.withTick(v, 'Ruth', { seconds: 7, voiceprint: of.ruth }, { meeting: M2, pass: PA, label: 'Speaker 2', start: 30, end: 37, at: 4, model: 'wespeaker_v2' })
+  const off = V.withoutTick(v, M2, PA, 10, 16.5)
+  assert.equal(off.name, 'Ruth')
+  assert.deepEqual(off.voices.people[0].samples.map((s) => s.start), [30])
+  assert.equal(V.withoutTick(v, M2, PA, 99, 100).name, null)
+})
+
+test('voices: clip samples: no automatic mean while the person has ticks in that pass; a mean replaces only its own label', () => {
+  let v = { model: 'wespeaker_v2', people: [] }
+  v = V.withTick(v, 'Ruth', { seconds: 6, voiceprint: of.ruth }, { meeting: M2, pass: PA, label: 'Speaker 2', start: 10, end: 16, at: 1, model: 'wespeaker_v2' })
+  assert.equal(V.hasTicks(v, 'ruth', M2, PA), true)
+  assert.equal(V.hasTicks(v, 'Ruth', M2, PB), false)
+  // withSample is the mean: it never sits beside ticks of the same person and pass (the caller checks hasTicks), and
+  // a mean never takes a tick away.
+  v = V.withSample(v, 'Ruth', { seconds: 20, voiceprint: of.ruth }, { meeting: M2, pass: PA, label: 'Speaker 2', at: 2, model: 'wespeaker_v2' })
+  assert.deepEqual(v.people[0].samples.map((s) => s.start === undefined ? 'mean' : 'tick').sort(), ['mean', 'tick'])
+  v = V.withoutSample(v, M2, 'Speaker 2', PA)
+  assert.deepEqual(v.people[0].samples.map((s) => s.start), [10], 'the mean goes, the tick stays')
+  v = V.withoutTicksOf(v, M2, PA, (t) => t.start === 10)
+  assert.deepEqual(v.people, [])
+})
+
+test('voices: clip samples: at most 3 per meeting and person in a pass are counted; 30 per person, oldest by meeting date', () => {
+  let v = { model: 'wespeaker_v2', people: [] }
+  for (let i = 0; i < 3; i++) v = V.withTick(v, 'Lena', { seconds: 6, voiceprint: of.lena }, { meeting: M2, pass: PA, label: 'Speaker 4', start: i * 10, end: i * 10 + 6, at: i, model: 'wespeaker_v2' })
+  assert.equal(V.ticksOf(v, M2, PA).filter((t) => t.name === 'Lena').length, 3)
+  assert.equal(V.MAX_TICKS, 3)
+  assert.equal(V.MAX_SAMPLES, 30)
+  // 30 by meeting date: samples of a newer meeting clicked long ago outlive an old meeting ticked today.
+  let w = { model: 'wespeaker_v2', people: [] }
+  for (let i = 0; i < 30; i++) w = V.withSample(w, 'Sam', { seconds: 5, voiceprint: of.sam }, { meeting: M2, pass: PA, label: 'Speaker ' + (i + 1), at: i, model: 'wespeaker_v2' })
+  w = V.withTick(w, 'Sam', { seconds: 6, voiceprint: of.sam }, { meeting: M1, pass: PB, label: 'Speaker 1', start: 1, end: 7, at: 1000, model: 'wespeaker_v2' })
+  assert.equal(w.people[0].samples.length, 30)
+  assert.ok(w.people[0].samples.every((s) => s.meeting === M2), 'the older meeting\'s tick is the one dropped')
+  w = V.withTick(w, 'Sam', { seconds: 6, voiceprint: of.sam }, { meeting: M3, pass: PB, label: 'Speaker 1', start: 1, end: 7, at: -5, model: 'wespeaker_v2' })
+  assert.equal(w.people[0].samples.length, 30)
+  assert.equal(w.people[0].samples[0].meeting, M3, 'the newest meeting first')
+  assert.equal(w.people[0].samples.filter((s) => s.meeting === M2).length, 29, 'within one meeting the oldest click goes')
+  assert.ok(!w.people[0].samples.some((s) => s.meeting === M2 && s.at === 0))
+})
+
+test('voices: old pass kept: take-back matches (meeting, pass, label); a sample from before passes matches any pass of its meeting', () => {
+  let v = { model: 'wespeaker_v2', people: [] }
+  v = V.withSample(v, 'Sam', { seconds: 5, voiceprint: of.sam }, { meeting: M2, pass: PA, label: 'Speaker 2', at: 1, model: 'wespeaker_v2' })
+  // Transcribe again made pass B, where Speaker 2 may be someone else: confirming it takes back only pass B's.
+  v = V.withSample(v, 'Tomas', { seconds: 5, voiceprint: of.tomas }, { meeting: M2, pass: PB, label: 'Speaker 2', at: 2, model: 'wespeaker_v2' })
+  assert.deepEqual(v.people.map((p) => [p.name, p.samples.map((s) => s.pass)]), [['Sam', [PA]], ['Tomas', [PB]]])
+  // A 0.4 sample has no pass: any pass of its meeting takes it back.
+  const old = V.parseVoices(JSON.stringify({ model: 'wespeaker_v2', people: [{ name: 'Ruth', samples: [{ meeting: M2, label: 'Speaker 3', seconds: 5, at: 1, voiceprint: of.ruth }] }] }))
+  assert.equal(old.people[0].samples[0].pass, undefined)
+  assert.deepEqual(V.withoutSample(old, M2, 'Speaker 3', PB).people, [])
+  // Ticks of the old pass stay through a new pass's take-back of the label.
+  let t = V.withTick({ model: 'wespeaker_v2', people: [] }, 'Lena', { seconds: 6, voiceprint: of.lena }, { meeting: M2, pass: PA, label: 'Speaker 4', start: 1, end: 7, at: 1, model: 'wespeaker_v2' })
+  t = V.withoutSample(t, M2, 'Speaker 4', PB)
+  t = V.withoutTicksOf(t, M2, PB, () => true)
+  assert.equal(t.people[0].samples.length, 1)
+})
+
+test('voices: parseVoices: bad pass and clip times are dropped, never trusted', () => {
+  const s = (o) => ({ meeting: M2, label: 'Speaker 1', seconds: 6, at: 1, voiceprint: of.sam, ...o })
+  const v = V.parseVoices(JSON.stringify({ model: 'wespeaker_v2', people: [{ name: 'Sam', samples: [s({ pass: 'not-hex' }), s({ pass: PA, start: 5, end: 2 }), s({ pass: PA, start: -1, end: 4 }), s({ pass: PA, start: 1, end: 7 })] }] }))
+  assert.deepEqual(v.people[0].samples.map((x) => [x.pass, x.start, x.end]), [[undefined, undefined, undefined], [PA, undefined, undefined], [PA, undefined, undefined], [PA, 1, 7]])
+})
+
+test('voices: read limit: 200 people with 30 samples each read back whole', () => {
+  const people = []
+  for (let p = 0; p < 200; p++) people.push({ name: 'Person ' + p, samples: Array.from({ length: 30 }, (_, i) => ({ meeting: M2, pass: PA, label: 'Speaker 1', start: i * 10, end: i * 10 + 6, seconds: 6, at: i, voiceprint: of.sam })) })
+  const text = V.voicesText({ model: 'wespeaker_v2', people: people.map((p) => ({ ...p, samples: p.samples.map((s) => ({ ...s, voiceprint: s.voiceprint })) })) })
+  assert.ok(text.length < 32 * 1024 * 1024)
+  const v = V.parseVoices(text)
+  assert.equal(v.people.length, 200)
+  assert.ok(v.people.every((p) => p.samples.length === 30))
+})
+
+test('passId: the recorder\'s start, end, text and label per line; a relabel or a fix keeps it, a new pass changes it', () => {
+  const lines = [
+    { speaker: 'Speaker 1', start: 0, end: 4, text: 'Hello all', label: 'Speaker 1' },
+    { speaker: 'Me', start: 4, end: 6, text: 'Hi', label: 'Me' },
+  ]
+  const id = V.passId(lines)
+  assert.match(id, /^[0-9a-f]{16}$/)
+  assert.equal(V.passId(lines.map((l) => ({ ...l, speaker: 'Ruth' }))), id, 'a name is not the pass')
+  assert.notEqual(V.passId([{ ...lines[0], text: 'Hello everyone' }, lines[1]]), id)
+  assert.notEqual(V.passId([{ ...lines[0], label: 'Speaker 2' }, lines[1]]), id)
+})
+
+test('the single-clip measurement script: numbers only, clean synthetic voices all named right', { timeout: 10000 }, () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const { writeMeeting } = require('./helpers/voices')
+  const { measure } = require('../scripts/clip-measure')
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'listen-measure-')), '2026-12-04_093015')
+  const voicesOf = ['sam', 'lena', 'ruth']
+  const lines = []
+  const prints = []
+  let t = 0
+  for (let i = 0; i < 60; i++) {
+    const v = voicesOf[i % 3]
+    const secs = i % 2 ? 6 : 2
+    lines.push({ speaker: 'Speaker ' + ((i % 3) + 1), start: t, end: t + secs, text: 'w' })
+    prints.push({ index: i, seconds: secs, voiceprint: print({ [v]: 0.9 }) })
+    t += secs
+  }
+  writeMeeting(dir, { lines, prints })
+  const m = measure(dir, { seeds: 3 })
+  assert.equal(m.labels, 3)
+  assert.equal(m.lines, 30)
+  assert.deepEqual([m.mean.right, m.mean.wrong, m.every.wrong, m.long.right, m.short.wrong], [30, 0, 0, 1, 0])
+  assert.doesNotMatch(JSON.stringify(m), /[A-Za-z]{4,}\s/, 'numbers, not text')
 })
