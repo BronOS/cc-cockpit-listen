@@ -679,7 +679,7 @@ test('ui: the box on an unnamed speaker says once to name it first; each clip ke
 })
 
 
-// ---------- the correctness review's rows: each pins a rule a test could pass without ----------
+// ---------- naming, notes, search and the panel: rules an earlier test could pass without ----------
 
 const clone = (x) => JSON.parse(JSON.stringify(x))
 const dialogs = (D, doc) => [...D.all(doc.body)].filter((e) => e.getAttribute && e.getAttribute('role') === 'dialog')
@@ -727,6 +727,28 @@ test('ui: a tick redraws the box from the view; a refused tick unchecks', async 
   assert.match(b.textContent, /1 of 3 picked/)
 })
 
+test('ui: the box drawn again stays where it was, keeps the clip playing and the name being typed', async () => {
+  const { doc, session, player, P, D } = await page()
+  P.box.open(VIEW, 'Speaker 1', null, null, {})
+  const first = theBox(D, doc)
+  first.style.left = '312px'
+  first.style.top = '140px'
+  const input = D.byTag(first, 'input').find((x) => x.getAttribute('type') === 'text')
+  input.value = 'Sammy'
+  input.dispatch('input')
+  doc.activeElement = input // the fake document keeps no focus: the field had it
+  player.emit('state', { play: 'paused', clip: 1, underruns: 0 })
+  session.emit('delta', { pass: 'p1', clips: true })
+  const b = theBox(D, doc)
+  assert.ok(b !== first, 'drawn again')
+  assert.equal(b.style.left, '312px')
+  assert.equal(b.style.top, '140px')
+  const again = D.byTag(b, 'input').find((x) => x.getAttribute('type') === 'text')
+  assert.equal(again.value, 'Sammy')
+  assert.equal(again.focused, 1, 'the field keeps the keys')
+  assert.match([...D.all(b)].find((e) => e.getAttribute && e.getAttribute('data-i') === '1').getAttribute('class'), /playing/)
+})
+
 test('ui: under 1100 px a speaker picked from Speakers ▾ opens its box and the box stays', async () => {
   const { doc, P, D, timers } = await page()
   D.button(P.bar, 'Speakers ▾').click()
@@ -758,7 +780,7 @@ test('ui: a click on a note card scrolls to its place and flashes it, also when 
 test('ui: a line the voice check left out shows its label, in the row, the filter and the search', async () => {
   const v = clone(VIEW)
   v.lines.push({ i: 5, start: 60, end: 66, label: 'Speaker 3', speaker: 'Speaker 3', text: 'One more thing on invoices.', fix: null, doubt: { why: 'left' } })
-  const { P, D } = await page({ view: v })
+  const { P, D, doc } = await page({ view: v })
   const who = P.rows.rowOf(5).childNodes[1]
   assert.equal(who.textContent, 'Speaker 3')
   assert.equal(P.rows.rowOf(4).childNodes[1].textContent, 'Ruth', 'the label is still Ruth on its other lines')
@@ -767,7 +789,9 @@ test('ui: a line the voice check left out shows its label, in the row, the filte
   P.q.value = 'ruth invoices'
   P.q.dispatch('input')
   assert.equal(P.cnt.textContent, '1 of 1', 'only the line the transcript gives Ruth')
-  assert.equal(P.rows.rows().find((r) => r.i === 5).who, 'Speaker 3', 'a note quote names it by its label')
+  const w = wordsNode(P.rows.rowOf(5))
+  select(doc, w, 0, w, 3)
+  assert.match(P.rows.rendered.selection().quote, /^01:00 Speaker 3: One$/, 'a note quote names it by its label')
 })
 
 test("ui: the name on a moved line opens its current speaker's box; This line was… lists from there", async () => {
@@ -779,7 +803,15 @@ test("ui: the name on a moved line opens its current speaker's box; This line wa
   assert.equal(b.getAttribute('aria-label'), 'Speaker Ruth')
   const choices = B.reassignChoices(v, v.lines[3]).filter((c) => !c.sep).map((c) => c.label)
   assert.deepEqual(choices, ['Me', 'Sam', 'Lena?', 'Lena', 'Tomas', 'Ann', 'New name…'], 'Ruth is where it is now, so not offered')
-  assert.equal(B.currentLabel(v, { label: 'Speaker 2', speaker: 'Nora', fix: 'moved' }), null, 'moved to a name with no label')
+  const toTomas = { i: 3, label: 'Speaker 2', speaker: 'Tomas', fix: 'moved' }
+  assert.equal(B.currentLabel(v, toTomas), null, 'moved to a name with no label')
+  const fromTomas = B.reassignChoices(v, toTomas).filter((c) => !c.sep).map((c) => c.label)
+  assert.ok(fromTomas.includes('Lena?') && fromTomas.includes('Ruth'), 'every label, its old one too')
+  assert.ok(!fromTomas.includes('Tomas'), 'not the name it has now')
+  // A note on the moved line names it as its row does.
+  const w = wordsNode(P.rows.rowOf(3))
+  select(doc, w, 0, w, 3)
+  assert.match(P.rows.rendered.selection().quote, /^00:26 Ruth: Two$/)
 })
 
 test('ui: the search finds a line by the name its row shows', async () => {
@@ -915,8 +947,9 @@ test('panel: Transcribe again asks first, in place, as the window does', async (
   b.click()
   assert.equal(posts.filter((p) => p.type === 'transcribe').length, 0, 'the first click only asks')
   assert.equal(b.textContent, 'Confirm: Transcribe again')
-  assert.match(b.getAttribute('title'), /note that no longer matches/)
+  assert.match(doc.getElementById('meetings').textContent, /a note that no longer matches keeps only its time and its quote/, 'the warning shows while it waits')
   b.click()
+  assert.ok(!/no longer matches/.test(doc.getElementById('meetings').textContent), 'and goes once it is sent')
   assert.equal(JSON.stringify(posts.at(-1)), JSON.stringify({ type: 'transcribe', name: 'm1' }))
 })
 
