@@ -123,12 +123,12 @@ function fakePlayer() {
   return p
 }
 
-async function page() {
+async function page(view = VIEW) {
   const D = await dom()
   const doc = new D.FakeDocument()
   const panel = D.fakePanel()
   panel.view = { remote: false }
-  const state = { access: 'owner', meeting: { date: 'Fri 11 Dec 09:30', seconds: 300, kind: 'transcript' }, view: VIEW, draft: null, analysis: null, prep: { state: 'none' }, audio: { ok: true, seconds: 300 }, busy: false, notesSent: null }
+  const state = { access: 'owner', meeting: { date: 'Fri 11 Dec 09:30', seconds: 300, kind: 'transcript' }, view, draft: null, analysis: null, prep: { state: 'none' }, audio: { ok: true, seconds: 300 }, busy: false, notesSent: null }
   const session = fakeSession(state)
   const P = M.mount({ doc, win: {}, panel, kit, session, player: fakePlayer(), logic: LOGIC, Rows: R, Box: B, Summary: S, Rail: RL, setTimeout: () => 0, clearTimeout: () => {} })
   session.emit('init', { access: 'owner', tab: 'notes', person: '', features: { notes: true, ask: true, discuss: true } })
@@ -199,3 +199,26 @@ test("summary: an action item's due does not follow the sentence's own full stop
   // Positive control: an item with no full stop keeps the join as designed.
   assert.equal(S.actionText({ who: { label: 'Tomas' }, text: 'Forward the quote', due: 'by Friday' }, (l) => l), 'Tomas: Forward the quote, by Friday')
 })
+
+// ---------- a naming delta on a long meeting ----------
+
+// Agreed numbers for the long meeting: 2,700 rows interactive within 2 s of opening, a delta redrawn within 100 ms. In
+// the real window (a 4 h stand-in of 3,176 rows, Electron's Chromium on an M-series Mac) every naming or Forget delta
+// took about 400 ms of main-thread work (long tasks of ~70 ms and ~330 ms, six runs): any `labels` delta redraws every
+// row. Time in a fake DOM says nothing about a browser's, so this pins the cause: a naming delta rebuilds rows whose
+// speaker did not change.
+test('rows: naming one speaker on a 2,700-row meeting leaves the other speakers\' rows as they are', async () => {
+  const labels = ['Speaker 1', 'Speaker 2', 'Speaker 3']
+  const lines = Array.from({ length: 2700 }, (_, i) => ({ i, start: i * 5, end: i * 5 + 4, label: labels[i % 3], speaker: labels[i % 3], text: 'Line ' + i + ' of the long meeting.', fix: null }))
+  const long = { ...VIEW, known: [], suggested: [], labels: [{ label: 'Me', name: null, source: null }, ...labels.map((label) => ({ label, name: null, source: null }))], lines, clips: {} }
+  const { D, P, host } = await page(long)
+  const before = lines.map((l) => P.rows.rowOf(l.i))
+  assert.ok(before.every(Boolean), 'all 2,700 rows are drawn')
+  const named = { ...long, labels: long.labels.map((x) => (x.label === 'Speaker 2' ? { ...x, name: 'Lena', source: 'confirmed' } : x)), lines: lines.map((l) => (l.label === 'Speaker 2' ? { ...l, speaker: 'Lena' } : l)) }
+  host(named, { labels: true, lines: lines.filter((l) => l.label === 'Speaker 2').map((l) => l.i) }, { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena.' })
+  await D.flush()
+  // Positive control: the named speaker's rows are redrawn with the name.
+  for (const i of [1, 4, 2698]) assert.ok(D.button(P.rows.rowOf(i), 'Lena'), 'row ' + i + ' reads Lena')
+  const rebuilt = lines.filter((l) => l.label !== 'Speaker 2' && P.rows.rowOf(l.i) !== before[l.i]).length
+  assert.equal(rebuilt, 0, rebuilt + ' rows of other speakers were rebuilt for one name')
+}, 20000)
