@@ -128,6 +128,154 @@ function writeCurrent(home, out, pid = 4242) {
   fs.writeFileSync(path.join(home, 'recording.json'), JSON.stringify({ pid, out, startedAt: new Date().toISOString() }))
 }
 
+/** main's page message cap (1 MiB less 8 KiB for the transport): a larger post throws, as the app's does. */
+const PAGE_MESSAGE_CHARS = 1040384
+
+/**
+ * A fake ctx.overlay, shaped after the app (`ccc guide api` "Overlays"; host-api's cap of 3 open per plugin, checked in
+ * main, so `start` returns a handle at once and its `result` rejects). Each started overlay is recorded with its
+ * spec, posts (with their copy), hidden copies, buttons and focus count; test helpers drive it as the app would:
+ * `connect(from)` a copy comes up, `send(m, from)` a page message, `button(id, from)`, `discuss(from)`,
+ * `ask(from)`, `end(result)` (Esc, Discuss, a plugin reload).
+ */
+function fakeOverlays({ cap = 3 } = {}) {
+  const started = []
+  let open = 0
+  const overlay = {
+    started,
+    start(spec) {
+      if (!spec || spec.kind !== 'html' || typeof spec.file !== 'string') throw new TypeError('overlay.start: a bad spec')
+      const L = { message: [], connect: [], disconnect: [], buttons: new Map(), discuss: [], ask: [] }
+      const copies = new Map()
+      let ended = false
+      let settleResult
+      const result = new Promise((resolve, reject) => (settleResult = { resolve, reject }))
+      const ov = { spec: structuredClone(spec), posts: [], hidden: [], buttons: spec.buttons || [], focused: 0, closed: false, copies, L }
+      const end = (r) => {
+        if (ended) return
+        ended = true
+        ov.closed = true
+        open--
+        settleResult.resolve(r)
+      }
+      const handle = {
+        result,
+        post(m, o) {
+          if (ended) return
+          const text = JSON.stringify(m)
+          if (text.length > PAGE_MESSAGE_CHARS) throw new Error('overlay.post: the message is too large')
+          ov.posts.push({ m: JSON.parse(text), copy: o && o.copy })
+        },
+        onMessage: (fn) => (L.message.push(fn), () => (L.message = L.message.filter((f) => f !== fn))),
+        onConnect(fn) {
+          L.connect.push(fn)
+          for (const from of copies.values()) fn(from)
+          return () => (L.connect = L.connect.filter((f) => f !== fn))
+        },
+        onDisconnect: (fn) => (L.disconnect.push(fn), () => (L.disconnect = L.disconnect.filter((f) => f !== fn))),
+        hide({ copy }) {
+          ov.hidden.push(copy)
+        },
+        close: () => end({ kind: 'dismissed' }),
+        focus() {
+          if (!ended) ov.focused++
+        },
+        onButton: (id, fn) => void L.buttons.set(id, fn),
+        setButtons(list) {
+          if (!ended) ov.buttons = structuredClone(list)
+        },
+        onDiscuss: (fn) => void L.discuss.push(fn),
+        onAsk: (fn) => void L.ask.push(fn),
+      }
+      Object.assign(ov, {
+        handle,
+        end,
+        connect(from) {
+          copies.set(from.copy, from)
+          for (const fn of [...L.connect]) fn(from)
+        },
+        disconnect(from) {
+          copies.delete(from.copy)
+          for (const fn of [...L.disconnect]) fn(from)
+        },
+        send(m, from) {
+          for (const fn of [...L.message]) fn(structuredClone(m), from)
+        },
+        button: (id, from) => L.buttons.get(id) && L.buttons.get(id)(from),
+        async discuss(from) {
+          for (const fn of L.discuss) {
+            const r = await fn(from)
+            if (r) return r
+          }
+          return null
+        },
+        async ask(from) {
+          for (const fn of L.ask) {
+            const r = await fn(from)
+            if (r) return r
+          }
+          return null
+        },
+        /** Posts to one copy (kit messages included), in order. */
+        to: (copy) => ov.posts.filter((p) => p.copy === copy).map((p) => p.m),
+      })
+      started.push(ov)
+      if (open >= cap) {
+        ended = true
+        ov.closed = true
+        setImmediate(() => settleResult.reject(new Error(`overlay: bronos.listen already has ${cap} overlays open`)))
+      } else open++
+      return handle
+    },
+    open: () => open,
+  }
+  return overlay
+}
+
+/** A fake ctx.notes(key): the app's notes per key in this project, with onChange after every write. */
+function fakeNotes() {
+  const keys = new Map()
+  const listeners = new Map()
+  let ids = 0
+  const of = (key) => {
+    if (!keys.has(key)) keys.set(key, { global: '', notes: [], rev: 0 })
+    return keys.get(key)
+  }
+  const changed = (key) => {
+    of(key).rev++
+    for (const fn of listeners.get(key) || []) fn()
+  }
+  const notes = (key) => ({
+    list: async () => structuredClone(of(key)),
+    add: async ({ quote, anchor, text }) => {
+      const n = { id: 'n' + ++ids, quote, anchor, text, rev: 1, author: { plugin: true }, at: Date.now() }
+      of(key).notes.push(n)
+      changed(key)
+      return n.id
+    },
+    change: async (id, { text }) => {
+      const n = of(key).notes.find((x) => x.id === id)
+      if (n) n.text = text
+      changed(key)
+    },
+    remove: async (id) => {
+      of(key).notes = of(key).notes.filter((x) => x.id !== id)
+      changed(key)
+    },
+    setGlobal: async (text) => {
+      of(key).global = text
+      changed(key)
+    },
+    onChange: (fn) => {
+      if (!listeners.has(key)) listeners.set(key, [])
+      listeners.get(key).push(fn)
+      return () => listeners.set(key, listeners.get(key).filter((f) => f !== fn))
+    },
+  })
+  notes.keys = keys
+  return notes
+}
+
 /**
  * A fake ctx for one window. shared: { store } so two windows see one appStorage. Records panel posts (with their
  * view), exec calls, sessions.open calls, notifications and badges.
@@ -142,6 +290,9 @@ function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared,
   const badges = []
   const headers = []
   let cli = null
+  const overlay = fakeOverlays()
+  const notes = fakeNotes()
+  const storage = new Map()
   const ctx = {
     pluginId: 'bronos.listen',
     appDataDir,
@@ -172,6 +323,14 @@ function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared,
     settingsPage: { onOpen: (l) => (L.page.push(l), () => {}) },
     cli: { register: (name, h) => ((cli = h), () => {}) },
     onSettingsChange: () => () => {},
+    overlay,
+    notes,
+    storage: {
+      get: async (k) => (storage.has(k) ? structuredClone(storage.get(k)) : undefined),
+      set: async (k, v) => void storage.set(k, structuredClone(v)),
+      delete: async (k) => void storage.delete(k),
+      keys: async () => [...storage.keys()],
+    },
   }
   return {
     ctx,
@@ -193,7 +352,85 @@ function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared,
       return { posted, send: (m) => Promise.all(msg.map((l) => l(m))) }
     },
     postsTo: (view) => posts.filter((p) => p.view === view).map((p) => p.m),
+    overlay,
+    notes,
+    storage,
   }
 }
 
-module.exports = { tmp, cleanup, settle, until, testPin, fakeFetch, fakeProcesses, fakeInstall, writeState, writeCurrent, fakeCtx }
+/**
+ * Until the data task's modules are merged into this branch: the functions it adds, filled in over the real 0.4
+ * modules in the interface's shapes, so the host's tests run here on the real naming files. Each fill-in gives way
+ * to the real function as soon as the module has it (a view that carries its own `pass`, a `snapshot`, a
+ * search module), so after the merge the tests run on the real ones with no edit here; then drop this.
+ */
+function pendingData() {
+  const crypto = require('node:crypto')
+  const real = (p) => {
+    try {
+      return require(p)
+    } catch (e) {
+      if (e && e.code === 'MODULE_NOT_FOUND' && String(e.message).includes(p.split('/').pop())) return {}
+      throw e
+    }
+  }
+  const N0 = require('../../lib/naming')
+  const A0 = require('../../lib/audio')
+  const M0 = require('../../lib/meetings')
+  const V0 = require('../../lib/voices')
+  const AN0 = real('../../lib/analysis')
+  const S0 = real('../../lib/search')
+  const { readCapped } = require('../../lib/files')
+  const passOf = (dir) => {
+    const lines = V0.parseTranscript(readCapped(path.join(dir, 'transcript.json'), 16 * 1024 * 1024))
+    return lines ? crypto.createHash('sha256').update(JSON.stringify(lines.map((l) => [l.start, l.end, l.text, l.label]))).digest('hex').slice(0, 16) : null
+  }
+  const later = { ok: false, message: 'Not on this branch yet.' }
+  return {
+    N: {
+      snapshot: () => null,
+      restore: () => ({ ok: false, stale: true, message: 'That can no longer be undone.' }),
+      tick: () => later,
+      reject: () => later,
+      ...N0,
+      view: (dir, o) => {
+        const v = N0.view(dir, o)
+        return !v || typeof v.pass === 'string' ? v : { clips: {}, suggested: [], rejected: [], ...v, pass: passOf(dir) }
+      },
+    },
+    A: {
+      info: (dir) => (A0.hasAudio(dir) ? { ok: true, rate: 16000, seconds: 0, parts: 1, gain: 1 } : { ok: false, message: 'No recording.' }),
+      part: () => later,
+      ...A0,
+    },
+    M: { readDraft: () => null, ...M0 },
+    AN: { ...fakeAnalysis(), ...AN0 },
+    S: S0.create ? S0 : { create: () => ({ query: async () => ({ hits: [] }) }) },
+  }
+}
+
+/**
+ * A fake lib/analysis: the real module's lists, `read` from `reads` (dir -> { analysis, stale }), `run` answering from `runs`
+ * (a queue of results or functions of the args; at most 20 calls, so a loop fails fast). Records each run's args.
+ */
+function fakeAnalysis({ runs = [], reads = new Map() } = {}) {
+  const calls = []
+  const lists = require('../../lib/analysis')
+  return {
+    MODELS: lists.MODELS,
+    EFFORTS: lists.EFFORTS,
+    DEFAULTS: lists.DEFAULTS,
+    INSTRUCTIONS_MAX: lists.INSTRUCTIONS_MAX,
+    calls,
+    reads,
+    read: (dir) => reads.get(dir) || null,
+    run: async (args) => {
+      calls.push(args)
+      if (calls.length > 20) throw new Error('fake analysis: too many runs')
+      const next = runs.length ? runs.shift() : { ok: false, message: 'no scripted run' }
+      return typeof next === 'function' ? next(args) : next
+    },
+  }
+}
+
+module.exports = { pendingData, fakeAnalysis, tmp, cleanup, settle, until, testPin, fakeFetch, fakeProcesses, fakeInstall, writeState, writeCurrent, fakeCtx, fakeOverlays, fakeNotes, PAGE_MESSAGE_CHARS }

@@ -15,31 +15,47 @@
 //  - The final transcription runs in the window that started the recording, once it reads `stopped`; any window
 //    may run it from the list's Transcribe, and a lock per meeting keeps it from running twice (lib/recorder.js).
 //  - Nothing here throws into the app: every listener catches and turns a failure into a notice.
-//  - Speaker names (design-voices.md): Claude only proposes (`ccc listen names`, stored as proposals); a name is
-//    applied, and a voiceprint kept in voices.json, only from the owner's click in the panel. voices.json is read or
-//    written only while the project's Recognise voices is on. A meeting is never renamed while it is recorded or
-//    transcribed (the recorder writes its files then).
+//  - Speaker names (design-voices.md): Claude only proposes (`ccc listen names`, the Claude pass), stored as
+//    suggestions; a name is applied, and a voiceprint kept in voices.json, only from the owner's click in the meeting
+//    window (lib/window.js). voices.json is read or written only while the project's Recognise voices is on. A meeting
+//    is never renamed while it is recorded or transcribed (the recorder writes its files then).
+//  - A meeting opens in its own window (an overlay, lib/window.js); the panel keeps Record, Stop, the live lines and
+//    the meetings list, with search across meetings and Prepare with Claude.
+//  - The Claude pass (lib/analysis.js) runs on the person's click, or after a final pass this host ran when the
+//    project's setting says so (never on load, so it cannot loop); one per meeting, killed when the plugin stops.
 
 const fs = require('node:fs')
 const path = require('node:path')
 const pins = require('./lib/pins')
 const I = require('./lib/install')
 const R = require('./lib/recorder')
-const M = require('./lib/meetings')
-const N = require('./lib/naming')
-const V = require('./lib/voices')
-const A = require('./lib/audio')
 const CLI = require('./lib/cli')
 const { LiveTail, LevelWatch } = require('./lib/live')
-const { askPrompt } = require('./lib/prompt')
+const { hidden } = require('./lib/prompt')
+const { createWindows } = require('./lib/window')
 const { lastLines, lockHolder, oneLine } = require('./lib/files')
+
+/**
+ * The data functions, read lazily so a test can give its own (`deps.N`, `deps.AN`, ...) and a module only some paths
+ * need is loaded only on them.
+ */
+const MODULES = { N: './lib/naming', A: './lib/audio', M: './lib/meetings', AN: './lib/analysis', S: './lib/search' }
 
 const PANEL = 'listen'
 const TICK_MS = 1000
 const IDLE_EVERY = 5 // ticks: with no panel open and nothing of ours running, look every 5 s (the badge)
 const LIST_EVERY = 5 // ticks: the meetings list again (another window's transcription, a new transcript)
 const CLI_START_WAIT_MS = 25000 // a `ccc` call has 30 s; the recorder may wait longer for permission prompts
-const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'view', 'ask', 'reveal', 'trash', 'transcribe', 'diagnostics', 'confirm', 'forget', 'fixLine', 'play'])
+// The panel's transcript view, naming, line fixes, play and Ask Claude moved to the meeting window (or went): their
+// messages are no longer answered.
+const PANEL_ACTIONS = new Set(['install', 'hello', 'record', 'stop', 'meetings', 'open', 'prepare', 'search', 'reveal', 'trash', 'transcribe', 'diagnostics'])
+const QUERY_MAX = 200
+const SEARCH_LIMIT = 50
+const KEY_NOTES_SENT = 'notesSent' // ctx.storage (this project): meeting name -> { count, at } of the last Discuss
+const NOTES_SENT_MAX = 500
+// The automatic pass skips short recordings: fewer shown lines than this, or a last shown line ending before.
+const AUTO_MIN_LINES = 10
+const AUTO_MIN_SECONDS = 120
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -60,6 +76,26 @@ const VERSION = (() => {
  */
 function createListen(ctx, deps = {}) {
   const now = deps.now || Date.now
+  const loaded = {}
+  const mod = (k) => deps[k] || loaded[k] || (loaded[k] = require(MODULES[k]))
+  const mods = () => ({
+    get N() {
+      return mod('N')
+    },
+    get A() {
+      return mod('A')
+    },
+    get M() {
+      return mod('M')
+    },
+    get AN() {
+      return mod('AN')
+    },
+    get S() {
+      return mod('S')
+    },
+  })
+  const D = mods()
   const pin = deps.pin || pins.RECORDER
   const home = ctx.appDataDir
   const L = I.layout(home, pin)
@@ -70,7 +106,12 @@ function createListen(ctx, deps = {}) {
   const keep = (d) => typeof d === 'function' && disposers.push(d)
 
   const views = new Set() // the owner's views with the panel open (they said hello)
-  const viewing = new Map() // owner view -> the meeting name its transcript viewer shows (sent fresh after a rename)
+  const searching = new Map() // owner view -> the seq of its latest search (an older answer is dropped)
+  const passes = new Map() // meeting dir -> { ac, auto, done }: Claude passes this window runs
+  const passFailed = new Map() // meeting dir -> why this window's last pass failed (until the next one)
+  const namesSeen = new Map() // meeting dir of an open window -> names.json's mtime when we last drew it
+  let notesSent = {} // meeting name -> { count, at }, from ctx.storage
+  let searcher = null
   const mine = new Set() // meetings this window started, waiting for `stopped` to be transcribed here
   const running = new Map() // meeting dir -> { name, step }: transcriptions this window runs
   const queue = [] // meeting dirs waiting for this window's one transcription at a time
@@ -102,7 +143,7 @@ function createListen(ctx, deps = {}) {
   const notice = (view, text, error = false) => postTo(view, { type: 'notice', text: oneLine(text, 400), error })
 
   if (typeof ctx.views === 'object' && ctx.views && typeof ctx.views.onChange === 'function') {
-    keep(ctx.views.onChange(({ view, access }) => access === undefined && (views.delete(view), viewing.delete(view))))
+    keep(ctx.views.onChange(({ view, access }) => access === undefined && (views.delete(view), searching.delete(view))))
   }
 
   // ---------- facts ----------
@@ -136,7 +177,7 @@ function createListen(ctx, deps = {}) {
     const on = ctx.settings && ctx.settings.project ? ctx.settings.project.recogniseVoices === true : false
     if (!on) return null
     const f = folder()
-    return f.dir ? N.voicesPath(f.dir) : null
+    return f.dir ? D.N.voicesPath(f.dir) : null
   }
 
   /** Why a meeting's files may not be changed now (it is recorded or transcribed: the recorder writes them), or null. */
@@ -184,9 +225,23 @@ function createListen(ctx, deps = {}) {
     }
   }
 
+  /** The search across meetings, one per window host (its cache by path, mtime and size is the list's too). */
+  const search = () => searcher || (searcher = D.S.create())
+
+  /**
+   * The meetings list: the data's fields (title, names, prepared from the analysis files) plus what only this host
+   * knows: a pass running or failed here, and the notes the last Discuss sent.
+   */
   function meetingsMessage() {
     const f = folder()
-    return { type: 'meetings', list: f.dir ? M.list(f.dir, { home, now: now() }) : [] }
+    const list = f.dir ? D.M.list(f.dir, { home, now: now(), cache: search() }) : []
+    for (const m of list) {
+      const dir = path.join(f.dir, m.name)
+      if (passes.has(dir)) m.prepared = 'running'
+      else if (passFailed.has(dir)) m.prepared = 'failed'
+      if (notesSent[m.name]) m.notesSent = notesSent[m.name]
+    }
+    return { type: 'meetings', list }
   }
 
   // ---------- the tick: the current recording, its live lines, this window's meetings ----------
@@ -227,7 +282,32 @@ function createListen(ctx, deps = {}) {
       if (!!wasLive !== !!msg.rec) toViews(meetingsMessage())
     }
     if (views.size && ticks % LIST_EVERY === 0) toViews(meetingsMessage())
+    windows.busy()
+    if (ticks % LIST_EVERY === 0) watchNames()
     decorate(msg.rec)
+  }
+
+  /** names.json's mtime, or 0 when it is not there. */
+  const namesMtime = (dir) => {
+    try {
+      return fs.statSync(path.join(dir, 'names.json')).mtimeMs
+    } catch {
+      return 0
+    }
+  }
+  /**
+   * An open window's names changed outside this window (another window of a project on the same meetings folder):
+   * every copy gets the change. Our own changes record the mtime first, so they are not sent twice.
+   */
+  function watchNames() {
+    for (const dir of windows.dirs()) {
+      const t = namesMtime(dir)
+      if (!namesSeen.has(dir)) namesSeen.set(dir, t)
+      else if (namesSeen.get(dir) !== t) {
+        namesSeen.set(dir, t)
+        windows.refresh(dir)
+      }
+    }
   }
 
   /** The panel icon's dot and the header's elapsed time while a recording runs. */
@@ -325,6 +405,7 @@ function createListen(ctx, deps = {}) {
     }
     running.set(dir, { name, step: 'starting' })
     toViews(stateMessage(currentRec()))
+    windows.busy()
     const startedAt = now()
     try {
       const res = await R.transcribe({
@@ -344,50 +425,227 @@ function createListen(ctx, deps = {}) {
         // Names: the new pass's labels, matched against the known voices. A failure here leaves the recorder's own
         // transcript, which is good: it is logged, never a failed transcription.
         try {
-          const r = N.afterPass(dir, { voicesFile: voicesFile(), startedAt })
+          const r = D.N.afterPass(dir, { voicesFile: voicesFile(), startedAt })
           if (!r.ok) log.info('names: ' + r.message)
         } catch (e) {
           log.warn('names after the pass: ' + why(e))
         }
-        if (typeof ctx.notify === 'function') ctx.notify(`The transcript of ${M.dateText(name)} is ready.`, { title: 'Listen' }).catch(() => {})
+        running.delete(dir)
+        windows.busy()
+        windows.reload(dir)
+        autoPrepare(dir)
+        if (typeof ctx.notify === 'function') ctx.notify(`The transcript of ${D.M.dateText(name)} is ready.`, { title: 'Listen' }).catch(() => {})
       } else if (!res.busy) {
-        lastError = `${M.dateText(name)}: ${res.message}`
+        lastError = `${D.M.dateText(name)}: ${res.message}`
         log.warn('transcribe: ' + lastError)
       }
       return res
     } catch (e) {
-      lastError = `${M.dateText(name)}: ${why(e)}`
+      lastError = `${D.M.dateText(name)}: ${why(e)}`
       return { ok: false, message: lastError }
     } finally {
       running.delete(dir)
+      windows.busy()
       toViews(stateMessage(currentRec()))
       toViews(meetingsMessage())
     }
   }
 
-  // ---------- the panel ----------
+  // ---------- the Claude pass ----------
 
-  /** The viewer's message for a meeting: its text, and for a final transcript what is known about its speakers. */
-  function textMessage(name, dir) {
-    const text = M.readText(dir)
-    if (!text) return null
-    let speakers = null
-    if (text.kind === 'transcript') {
+  /** Where `claude` runs from: an absolute path on the absolute entries of the login PATH, else 'claude'. */
+  function claudeBin() {
+    if (typeof deps.claudeBin === 'string') return deps.claudeBin
+    // Absolute entries only: a relative one would resolve against whatever folder the host runs in.
+    const dirs = String((typeof deps.pathEnv === 'string' ? deps.pathEnv : process.env.PATH) || '')
+      .split(path.delimiter)
+      .filter((d) => d && path.isAbsolute(d))
+    for (const d of dirs) {
+      const p = path.join(d, 'claude')
       try {
-        speakers = N.view(dir, { voicesFile: voicesFile() })
-      } catch (e) {
-        log.warn('speakers: ' + why(e))
+        fs.accessSync(p, fs.constants.X_OK)
+        if (fs.statSync(p).isFile()) return p
+      } catch {}
+    }
+    return 'claude'
+  }
+
+  /** The project's model, effort and instructions for the pass; the app's defaults for what is unset. */
+  function passSettings() {
+    const s = (ctx.settings && ctx.settings.project) || {}
+    const d = D.AN.DEFAULTS
+    return {
+      model: typeof s.prepareModel === 'string' ? s.prepareModel : d.model,
+      effort: typeof s.prepareEffort === 'string' ? s.prepareEffort : d.effort,
+      instructions: typeof s.prepareInstructions === 'string' ? s.prepareInstructions.slice(0, D.AN.INSTRUCTIONS_MAX) : d.instructions,
+    }
+  }
+
+  /**
+   * Starts the Claude pass on a meeting (a click, or the automatic run). Answers at once ({ ok } or a refusal with
+   * a reason); the run goes on, and its end reaches the window and the panel. One per meeting here; AN.run's lock
+   * keeps it one across windows.
+   */
+  function startPrepare(dir, { auto = false } = {}) {
+    if (passes.has(dir)) return { ok: false, reason: 'busy', message: 'Claude is preparing this meeting already.' }
+    const busy = meetingBusy(dir)
+    if (busy) return { ok: false, reason: 'busy', message: busy }
+    const p = { ac: new AbortController(), auto }
+    passes.set(dir, p)
+    passFailed.delete(dir)
+    p.done = runPass(dir, p)
+    windows.prep(dir)
+    toViews(meetingsMessage())
+    return { ok: true }
+  }
+
+  async function runPass(dir, p) {
+    const stop = () => p.ac.abort()
+    stopping.signal.addEventListener('abort', stop)
+    let r
+    try {
+      const args = { home, dir, processes: ctx.processes, exec: ctx.exec, bin: claudeBin(), settings: passSettings(), signal: p.ac.signal }
+      r = await D.AN.run(args)
+      // The automatic run tries once more only when Claude exited with no result at all (a crash, a network cut);
+      // a bad answer is not retried, and a click never is.
+      if (r && !r.ok && r.noResult && p.auto && !p.ac.signal.aborted) {
+        log.info('pass retried (no result)')
+        r = await D.AN.run(args)
+      }
+      if (!r || !r.ok) {
+        const res = r || {}
+        if (!res.canceled && !res.busy && !res.stale) passFailed.set(dir, oneLine(res.message || 'Claude gave no result.', 400))
+        log.info(`pass ${res.canceled ? 'canceled' : res.busy ? 'busy' : res.stale ? 'dropped (stale)' : 'failed'}: ${path.basename(dir)}`)
+      } else log.info(`pass done: ${path.basename(dir)}${r.dropped ? `, ${r.dropped} items left out` : ''}`)
+      return r
+    } catch (e) {
+      passFailed.set(dir, why(e))
+      log.warn('pass: ' + why(e))
+      return { ok: false, message: why(e) }
+    } finally {
+      stopping.signal.removeEventListener('abort', stop)
+      if (passes.get(dir) === p) passes.delete(dir)
+      if (!disposed) {
+        windows.prep(dir)
+        windows.refresh(dir) // the pass replaced the suggested names
+        toViews(meetingsMessage())
       }
     }
-    return { type: 'text', name, date: M.dateText(name), ...text, speakers }
   }
 
-  /** Sends a meeting's text again to every owner view showing it (after a rename or new proposals). */
-  function refreshViewers(name, dir) {
-    const msg = textMessage(name, dir)
-    if (!msg) return
-    for (const [v, n] of viewing) if (n === name && views.has(v)) postTo(v, msg)
+  /**
+   * After a final pass this host ran (a recording's, the list's Transcribe, the window's Transcribe again), when the
+   * project's setting says so: skipped for a short recording (fewer than 10 shown lines, or the last ending before
+   * 2:00; echo-hidden lines do not count).
+   */
+  function autoPrepare(dir) {
+    const s = (ctx.settings && ctx.settings.project) || {}
+    if (s.autoPrepare !== true) return
+    let v = null
+    try {
+      v = D.N.view(dir, { voicesFile: voicesFile() })
+    } catch (e) {
+      log.warn('auto prepare: ' + why(e))
+    }
+    const shown = v ? v.lines.filter((l) => !hidden(l)) : []
+    const end = shown.length ? shown[shown.length - 1].end : 0
+    if (shown.length < AUTO_MIN_LINES || end < AUTO_MIN_SECONDS) {
+      log.info(`auto prepare skipped: ${shown.length} lines, ${Math.round(end)} s`)
+      return
+    }
+    const r = startPrepare(dir, { auto: true })
+    if (!r.ok) log.info('auto prepare: ' + r.message)
   }
+
+  // ---------- the meeting window ----------
+
+  /** Transcribe (again): one at a time in this window, never while the meeting is recorded or transcribed elsewhere. */
+  async function transcribeNow(dir) {
+    if (running.size) return { ok: false, reason: 'busy', message: 'One transcription at a time: wait for the one running.' }
+    const blocked = R.transcribeBlocker(home, dir, now())
+    if (blocked) return { ok: false, reason: 'busy', message: blocked }
+    const res = await runTranscribe(dir)
+    return res.ok ? { ok: true, message: 'Transcript ready.' } : { ok: false, reason: res.busy ? 'busy' : 'gone', message: res.message }
+  }
+
+  /**
+   * The meeting's folder to the Trash (Oleg 2026-12-04), never deleted outright: the Trash is the undo. Only a folder
+   * the list shows, not while it is recorded or transcribed. Its notes go too, and its window closes.
+   */
+  async function trashNow(dir) {
+    const cur = currentRec()
+    if (cur && cur.live && path.resolve(cur.out) === path.resolve(dir)) return { ok: false, reason: 'busy', message: 'It is being recorded: stop it first.' }
+    if (running.has(dir) || R.transcribing(home, dir, now())) return { ok: false, reason: 'busy', message: 'It is being transcribed: wait for it to end.' }
+    if (passes.has(dir)) passes.get(dir).ac.abort()
+    const res = await D.M.trash(dir, { exec: ctx.exec })
+    if (!res.ok) return { ok: false, reason: 'gone', message: res.message }
+    if (live && live.out === dir) live = null
+    toViews(meetingsMessage())
+    return { ok: true, message: 'Moved to the Trash.' }
+  }
+
+  async function revealNow(dir) {
+    // The meetings folder may be outside the project, where ctx.files.reveal cannot go: `open -R`, argv only.
+    const r = await ctx.exec(['/usr/bin/open', '-R', dir], { timeoutMs: 10000 }).catch((e) => ({ code: 1, stderr: why(e) }))
+    return r.code === 0 ? { ok: true, message: 'Shown in Finder.' } : { ok: false, reason: 'gone', message: 'Finder did not open: ' + oneLine(r.stderr || '', 200) }
+  }
+
+  async function keepNotesSent(name, count) {
+    notesSent[name] = { count, at: now() }
+    const names = Object.keys(notesSent).sort((a, b) => notesSent[b].at - notesSent[a].at)
+    for (const n of names.slice(NOTES_SENT_MAX)) delete notesSent[n]
+    if (ctx.storage) await ctx.storage.set(KEY_NOTES_SENT, notesSent).catch((e) => log.warn('notes sent not kept: ' + why(e)))
+    toViews(meetingsMessage())
+  }
+  if (ctx.storage && typeof ctx.storage.get === 'function') {
+    ctx.storage
+      .get(KEY_NOTES_SENT)
+      .then((v) => {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          for (const [k, x] of Object.entries(v)) if (R.MEETING_RE.test(k) && x && Number.isInteger(x.count) && typeof x.at === 'number') notesSent[k] = { count: x.count, at: x.at }
+        }
+      })
+      .catch(() => {})
+  }
+
+  const windows = createWindows({
+    ctx,
+    mods,
+    now,
+    log: (t) => log.info(t),
+    facts: {
+      home,
+      serverMode,
+      dirOf: (name) => {
+        const t = meetingOf({ name })
+        return t.dir || null
+      },
+      voicesFile,
+      busy: meetingBusy,
+      passState: (dir) => (passes.has(dir) ? 'running' : passFailed.has(dir) ? { failed: passFailed.get(dir) } : null),
+      passSettings,
+      prepare: (dir) => startPrepare(dir),
+      cancel: (dir) => {
+        const p = passes.get(dir)
+        if (!p) return { ok: false, reason: 'invalid', message: 'Claude is not preparing this meeting.' }
+        p.ac.abort()
+        return { ok: true }
+      },
+      transcribe: transcribeNow,
+      trash: trashNow,
+      reveal: revealNow,
+      notesSent: (name) => notesSent[name] || null,
+      discussed: (name, count) => keepNotesSent(name, count),
+      changed: (dir) => {
+        namesSeen.set(dir, namesMtime(dir))
+        toViews(meetingsMessage())
+      },
+      notice: (view, text, error) => notice(view, text, error),
+    },
+  })
+  keep(() => windows.dispose())
+
+  // ---------- the panel ----------
 
   function meetingOf(m) {
     const f = folder()
@@ -399,8 +657,8 @@ function createListen(ctx, deps = {}) {
   async function onPanel(m, from) {
     if (!m || typeof m !== 'object' || Array.isArray(m) || !PANEL_ACTIONS.has(m.type)) return
     if (m.name !== undefined && (typeof m.name !== 'string' || m.name.length > 32)) return
-    if (m.label !== undefined && (typeof m.label !== 'string' || !V.LABEL_RE.test(m.label))) return
-    if (m.person !== undefined && (typeof m.person !== 'string' || m.person.length > 200)) return
+    if (m.index !== undefined && (!Number.isInteger(m.index) || m.index < 0 || m.index > 1e7)) return
+    if (m.query !== undefined && (typeof m.query !== 'string' || m.query.length > QUERY_MAX)) return
     const view = from && typeof from.view === 'string' ? from.view : null
     if (!view) return
     if (!from || from.access !== 'owner') {
@@ -438,120 +696,54 @@ function createListen(ctx, deps = {}) {
         const res = stopRecording()
         return notice(view, res.message, !res.ok)
       }
-      case 'view': {
-        const t = meetingOf(m)
-        if (t.error) return notice(view, t.error, true)
-        const msg = textMessage(m.name, t.dir)
-        if (!msg) return notice(view, 'This meeting has no transcript or live draft yet.', true)
-        viewing.set(view, m.name)
-        return postTo(view, msg)
-      }
-      case 'confirm':
-      case 'forget': {
-        // Naming a speaker (Confirm a proposal, Rename) or Forget this name: the owner's click only (a guest never gets
-        // here, and `ccc` has no way to do it), never while the recorder may write the meeting's files.
-        const t = meetingOf(m)
-        if (t.error) return notice(view, t.error, true)
-        if (typeof m.label !== 'string') return notice(view, 'Which speaker?', true)
-        const busy = meetingBusy(t.dir)
-        if (busy) return notice(view, busy, true)
-        const vf = voicesFile()
-        let res
-        if (m.type === 'forget') res = N.forget(t.dir, { label: m.label, voicesFile: vf, meeting: m.name })
-        else {
-          if (typeof m.person !== 'string') return notice(view, 'Which name?', true)
-          res = N.confirm(t.dir, { label: m.label, name: m.person, voicesFile: vf, meeting: m.name, now: now() })
-        }
-        if (!res.ok) return notice(view, res.message, true)
-        viewing.set(view, m.name)
-        refreshViewers(m.name, t.dir)
-        if (m.type === 'forget') {
-          pushVoices()
-          return notice(view, `${m.label} is a label again.`, false)
-        }
-        const named = V.checkName(m.person).name
-        if (res.modelChanged) return notice(view, `${m.label} is ${named} in this meeting. Its voice was not kept: the known voices were measured with another voice model. Forget all voices in Listen's settings, then confirm the names again.`, true)
-        pushVoices()
-        return notice(view, `${m.label} is ${named}${res.sample ? '; their voice is kept to recognise them in later meetings.' : '.'}`, false)
-      }
-      case 'fixLine': {
-        // One line fixed by the person (Not me: the call's echo; This was…; Undo): owner only like every panel action
-        // (checked above), never while the recorder may write the meeting's files. No voice sample is ever kept.
-        const t = meetingOf(m)
-        if (t.error) return notice(view, t.error, true)
-        const busy = meetingBusy(t.dir)
-        if (busy) return notice(view, busy, true)
-        const to = m.to === null || m.to === 'echo' || m.to === 'me' ? m.to : m.to && typeof m.to === 'object' && !Array.isArray(m.to) ? { label: m.to.label, name: m.to.name } : undefined
-        if (to === undefined || !Number.isInteger(m.index)) return notice(view, 'Which line?', true)
-        const res = N.fixLine(t.dir, { index: m.index, to, text: typeof m.text === 'string' ? m.text : undefined, voicesFile: voicesFile() })
-        if (!res.ok) return notice(view, res.message, true)
-        viewing.set(view, m.name)
-        refreshViewers(m.name, t.dir)
-        return notice(view, to === null ? 'Line put back.' : to === 'echo' ? 'Removed from the transcript as the call\'s echo.' : to === 'me' ? 'Kept as yours.' : 'Line moved.', false)
-      }
-      case 'play': {
-        // A stretch of the recording around a transcript line, both sides mixed (lib/audio.js): owner only like every
-        // panel action (checked above). Sent in parts of 10 s, each under the 1 MiB panel message; `id` is the page's,
-        // so it can drop the parts of a clip it no longer wants.
-        const t = meetingOf(m)
-        if (t.error) return notice(view, t.error, true)
-        if (!Number.isInteger(m.id) || m.id < 0 || m.id > 1e9) return
-        const c = A.clip(t.dir, m.start, m.end)
-        if (!c.ok) {
-          postTo(view, { type: 'audio', id: m.id, error: c.message })
-          return notice(view, c.message, true)
-        }
-        c.parts.forEach((data, part) => postTo(view, { type: 'audio', id: m.id, part, parts: c.parts.length, rate: c.rate, data }))
+      case 'open': {
+        // The meeting's window, at a line when a search result was clicked (flashed with the query, never played).
+        const r = windows.open(String(m.name || ''), { view, index: m.index, query: m.query })
+        if (!r.ok) notice(view, r.message, true)
         return
       }
-      case 'ask': {
+      case 'prepare': {
         const t = meetingOf(m)
         if (t.error) return notice(view, t.error, true)
-        const transcript = path.join(t.dir, 'transcript.md')
-        // A regular file, not a link: Claude is pointed at this path, so a link swapped in would aim it elsewhere.
-        let isFile = false
-        try {
-          isFile = fs.lstatSync(transcript).isFile()
-        } catch {}
-        if (!isFile) return notice(view, 'No transcript yet: Transcribe it first.', true)
-        try {
-          await ctx.sessions.open({ cwd: ctx.projectDir, prompt: askPrompt(transcript), focus: true })
-        } catch (e) {
-          notice(view, 'Could not open a Claude tab: ' + why(e), true)
-        }
-        return
+        const r = startPrepare(t.dir)
+        return r.ok ? notice(view, 'Preparing with Claude…', false) : notice(view, r.message, true)
+      }
+      case 'search': {
+        // Across this project's meetings. The answer carries the page's seq; one overtaken by a newer query from the
+        // same view is dropped.
+        if (!Number.isInteger(m.seq) || m.seq < 0 || typeof m.q !== 'string') return
+        if (m.q.length > QUERY_MAX) return postTo(view, { type: 'hits', seq: m.seq, hits: [], error: `A search is at most ${QUERY_MAX} characters.` })
+        const f = folder()
+        if (f.error) return postTo(view, { type: 'hits', seq: m.seq, hits: [], error: f.error })
+        searching.set(view, m.seq)
+        const t0 = now()
+        const r = await search().query(f.dir, m.q, { limit: SEARCH_LIMIT })
+        if (searching.get(view) !== m.seq) return
+        const hits = r && Array.isArray(r.hits) ? r.hits : []
+        log.info(`search ${now() - t0} ${r && Number.isInteger(r.files) ? r.files : hits.length}`)
+        return postTo(view, { type: 'hits', seq: m.seq, hits })
       }
       case 'reveal': {
         if (serverMode || view !== 'desktop') return notice(view, 'Reveal in Finder works in the desktop window only.', true)
         const t = meetingOf(m)
         if (t.error) return notice(view, t.error, true)
-        // The meetings folder may be outside the project, where ctx.files.reveal cannot go: `open -R`, argv only.
-        const r = await ctx.exec(['/usr/bin/open', '-R', t.dir], { timeoutMs: 10000 }).catch((e) => ({ code: 1, stderr: why(e) }))
-        if (r.code !== 0) notice(view, 'Finder did not open: ' + oneLine(r.stderr || '', 200), true)
+        const r = await revealNow(t.dir)
+        if (!r.ok) notice(view, r.message, true)
         return
       }
       case 'trash': {
-        // The meeting's folder to the Trash (Oleg 2026-12-04), never deleted outright: the Trash is the undo. Only a
-        // folder the list shows (a meeting name, a real folder in this project's meetings folder, no link), and not
-        // while it is recorded or transcribed.
         const t = meetingOf(m)
         if (t.error) return notice(view, t.error, true)
-        const cur = currentRec()
-        if (cur && cur.live && path.resolve(cur.out) === path.resolve(t.dir)) return notice(view, 'It is being recorded: stop it first.', true)
-        if (running.has(t.dir) || R.transcribing(home, t.dir, now())) return notice(view, 'It is being transcribed: wait for it to end.', true)
-        const res = await M.trash(t.dir, { exec: ctx.exec })
+        const res = await trashNow(t.dir)
         if (!res.ok) return notice(view, res.message, true)
-        if (live && live.out === t.dir) live = null
-        toViews(meetingsMessage())
+        windows.close(m.name)
+        await windows.clearNotes(m.name)
         return notice(view, 'Moved to the Trash.', false)
       }
       case 'transcribe': {
         const t = meetingOf(m)
         if (t.error) return notice(view, t.error, true)
-        if (running.size) return notice(view, 'One transcription at a time: wait for the one running.', true)
-        const blocked = R.transcribeBlocker(home, t.dir, now())
-        if (blocked) return notice(view, blocked, true)
-        const res = await runTranscribe(t.dir)
+        const res = await transcribeNow(t.dir)
         return notice(view, res.ok ? 'Transcript ready.' : res.message, !res.ok)
       }
     }
@@ -676,15 +868,15 @@ function createListen(ctx, deps = {}) {
   function forgetVoices(m) {
     const f = folder()
     if (f.error) return { ok: false, message: f.error }
-    const p = N.voicesPath(f.dir)
+    const p = D.N.voicesPath(f.dir)
     if (m.type === 'forgetVoices') {
-      N.forgetAll(p)
+      D.N.forgetAll(p)
       log.info('forgot all voices: ' + p)
       return { ok: true }
     }
     if (!voicesFile()) return { ok: false, message: 'Recognise voices is off for this project.' }
     if (typeof m.person !== 'string' || m.person.length > 200) return { ok: false, message: 'Which person?' }
-    return N.forgetPerson(p, m.person)
+    return D.N.forgetPerson(p, m.person)
   }
 
   function anyTranscribing() {
@@ -708,8 +900,8 @@ function createListen(ctx, deps = {}) {
     const f = folder()
     if (f.error) return { type: 'voices', on: false, error: f.error }
     const on = !!voicesFile()
-    const p = N.voicesPath(f.dir)
-    return { type: 'voices', on, file: p, exists: N.isFile(p), people: on ? N.people(p) : [] }
+    const p = D.N.voicesPath(f.dir)
+    return { type: 'voices', on, file: p, exists: D.N.isFile(p), people: on ? D.N.people(p) : [] }
   }
   function pushVoices() {
     if (!page) return
@@ -810,10 +1002,10 @@ function createListen(ctx, deps = {}) {
     } catch {
       return { stderr: 'ccc listen names: stdin must be JSON: [{"label": "Speaker 4", "name": "Lena", "quote": "...", "time": 76}]\n', code: 2 }
     }
-    const res = N.suggest(t.dir, input)
+    const res = D.N.suggest(t.dir, input)
     if (!res.ok) return { stderr: `ccc listen names: ${oneLine(res.message, 400)}\n`, code: 1 }
-    refreshViewers(meeting, t.dir)
-    return { stdout: `Stored ${res.count} proposal${res.count === 1 ? '' : 's'} for ${M.dateText(meeting)}. The person confirms them in the Listen panel (the meeting's transcript); nothing is renamed until then.\n` }
+    windows.refresh(t.dir)
+    return { stdout: `Stored ${res.count} proposal${res.count === 1 ? '' : 's'} for ${D.M.dateText(meeting)}. The person confirms them in the meeting's window; nothing is renamed until then.\n` }
   }
 
   if (ctx.cli && typeof ctx.cli.register === 'function') {
@@ -844,6 +1036,11 @@ function createListen(ctx, deps = {}) {
   return {
     tick,
     startRecording,
+    startPrepare,
+    windows,
+    get passes() {
+      return passes
+    },
     stopRecording,
     startInstall,
     remove,
