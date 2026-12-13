@@ -1,0 +1,310 @@
+/* cc-cockpit overlay kit 0.2.1. Copied from kit/src/cc-kit.css by scripts/build-kit.mjs; do not edit. */
+/* cc-cockpit overlay kit styles (kit/README.md). On the app theme's variables (--cc-*), so a page follows the theme.
+   Every state is marked by shape, weight or an icon plus text, never colour alone. */
+
+/* ---- The document (renderer), from the Reviewer's review.css (.doc-body), with the same classes. Add the class
+   "mail" to rendered.root for the mail layout's classes. ---- */
+.cc-kit-doc { color: var(--cc-fg); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.cc-kit-doc.cc-kit-text { white-space: pre-wrap; }
+.cc-kit-doc {
+  max-width: 920px; margin: 0 auto; padding: 16px 24px 48px;
+  font: 14px/1.6 system-ui, sans-serif; color: var(--cc-fg); overflow-wrap: anywhere;
+}
+.cc-kit-doc h1, .cc-kit-doc h2, .cc-kit-doc h3, .cc-kit-doc h4, .cc-kit-doc h5, .cc-kit-doc h6 { margin: 1.2em 0 .5em; line-height: 1.3; }
+.cc-kit-doc h1 { font-size: 1.6em; }
+.cc-kit-doc h2 { font-size: 1.35em; }
+.cc-kit-doc h3 { font-size: 1.15em; }
+.cc-kit-doc h4, .cc-kit-doc h5, .cc-kit-doc h6 { font-size: 1em; }
+.cc-kit-doc p, .cc-kit-doc ul, .cc-kit-doc ol, .cc-kit-doc pre, .cc-kit-doc blockquote, .cc-kit-doc table, .cc-kit-doc details, .cc-kit-doc figure { margin: 0 0 .9em; }
+.cc-kit-doc ul, .cc-kit-doc ol { padding-left: 1.6em; }
+.cc-kit-doc li + li { margin-top: .2em; }
+.cc-kit-doc hr { border: none; border-top: 1px solid var(--cc-border); margin: 1.2em 0; }
+.cc-kit-doc a { color: var(--cc-accent); text-decoration: underline; cursor: pointer; }
+.cc-kit-doc code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--cc-surface-1); border-radius: 3px; padding: 0 .3em; }
+.cc-kit-doc pre { overflow-x: auto; padding: 8px 10px; background: var(--cc-surface-1); border: 1px solid var(--cc-border); border-radius: 4px; }
+.cc-kit-doc pre code { background: none; padding: 0; white-space: pre; }
+.cc-kit-doc blockquote { padding: 2px 12px; border-left: 3px solid var(--cc-border-strong); color: var(--cc-fg-muted); }
+.cc-kit-doc table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.cc-kit-doc th, .cc-kit-doc td { border: 1px solid var(--cc-border); padding: 4px 8px; text-align: left; vertical-align: top; }
+.cc-kit-doc th { background: var(--cc-surface-1); font-weight: 600; }
+.cc-kit-doc details { border: 1px solid var(--cc-border); border-radius: 4px; padding: 4px 10px; }
+.cc-kit-doc summary { cursor: pointer; font-weight: 600; }
+.cc-kit-doc figure { margin-left: 0; margin-right: 0; }
+.cc-kit-doc figcaption { font-size: 12px; color: var(--cc-fg-muted); }
+.cc-kit-doc .muted, .cc-kit-doc .meta { color: var(--cc-fg-muted); }
+.cc-kit-doc .meta { font-size: 12px; }
+.cc-kit-doc .card { border: 1px solid var(--cc-border); border-radius: 6px; background: var(--cc-surface-1); padding: 8px 12px; margin: 0 0 .9em; }
+.cc-kit-doc .card-header { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-weight: 600; margin-bottom: 4px; }
+.cc-kit-doc .card-header .meta { font-weight: normal; }
+.cc-kit-doc .jira-panel { border-left: 4px solid var(--cc-border-strong); border-radius: 4px; padding: 8px 12px; margin: 0 0 .9em; background: var(--cc-surface-1); }
+.cc-kit-doc .jira-panel > :last-child { margin-bottom: 0; }
+.cc-kit-doc .jira-panel-info { border-left-color: var(--cc-status-working); background: color-mix(in srgb, var(--cc-status-working) 10%, var(--cc-bg)); }
+.cc-kit-doc .jira-panel-note { border-left-color: var(--cc-project-purple); background: color-mix(in srgb, var(--cc-project-purple) 10%, var(--cc-bg)); }
+.cc-kit-doc .jira-panel-warning { border-left-color: var(--cc-status-needs-permission); background: color-mix(in srgb, var(--cc-status-needs-permission) 10%, var(--cc-bg)); }
+.cc-kit-doc .jira-panel-error { border-left-color: var(--cc-status-ended); background: color-mix(in srgb, var(--cc-status-ended) 10%, var(--cc-bg)); }
+.cc-kit-doc .jira-panel-success { border-left-color: var(--cc-status-waiting); background: color-mix(in srgb, var(--cc-status-waiting) 10%, var(--cc-bg)); }
+.cc-kit-doc .mention { display: inline-block; padding: 0 .5em; border-radius: 1em; background: var(--cc-accent-soft); color: var(--cc-fg); font-size: .92em; line-height: 1.5; }
+.cc-kit-doc .lozenge, .cc-kit-doc .status {
+  display: inline-block; padding: 0 .6em; border-radius: 1em; font-size: 11px; font-weight: 700; line-height: 1.6;
+  text-transform: uppercase; letter-spacing: .02em; color: var(--cc-fg);
+  
+  background: color-mix(in srgb, var(--cc-fg) 10%, transparent); vertical-align: .1em;
+}
+.cc-kit-doc .lozenge-neutral { background: color-mix(in srgb, var(--cc-fg) 10%, transparent); color: var(--cc-fg-muted); }
+.cc-kit-doc .lozenge-info { --tone: var(--cc-status-working); }
+.cc-kit-doc .lozenge-success { --tone: var(--cc-status-waiting); }
+.cc-kit-doc .lozenge-warning { --tone: var(--cc-status-needs-permission); }
+.cc-kit-doc .lozenge-danger, .cc-kit-doc .lozenge-error { --tone: var(--cc-status-ended); }
+.cc-kit-doc :is(.lozenge-info, .lozenge-success, .lozenge-warning, .lozenge-danger, .lozenge-error) {
+  background: color-mix(in srgb, var(--tone) 20%, var(--cc-bg)); color: color-mix(in srgb, var(--tone) 60%, var(--cc-fg));
+}
+.cc-kit-doc .person { padding: 0 .35em; border-radius: 3px; background: color-mix(in srgb, var(--cc-fg) 7%, transparent); font-weight: 600; white-space: nowrap; }
+.cc-kit-doc dl { margin: 0 0 .9em; }
+.cc-kit-doc dt { font-weight: 600; }
+.cc-kit-doc dd { margin: 0 0 .4em 1.4em; }
+.cc-kit-doc dl.facts {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(6em, max-content) minmax(10em, 1fr)); gap: 4px 12px;
+  align-items: baseline; padding: 8px 12px; border: 1px solid var(--cc-border); border-radius: 6px; background: var(--cc-surface-1);
+}
+.cc-kit-doc dl.facts dt { font-size: 11px; font-weight: 600; font-variant: all-small-caps; letter-spacing: .04em; color: var(--cc-fg-muted); white-space: nowrap; }
+.cc-kit-doc dl.facts dd { margin: 0; min-width: 0; }
+.cc-kit-doc .new { background: color-mix(in srgb, var(--cc-status-waiting) 14%, transparent); box-shadow: inset 3px 0 0 var(--cc-status-waiting); border-radius: 3px; }
+.cc-kit-doc .old { color: var(--cc-fg-muted); text-decoration: line-through; }
+.cc-kit-doc .fields th { width: 1%; white-space: nowrap; }
+.cc-kit-doc .attachment-list { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; }
+.cc-kit-doc .attachment-list > li { margin: 0; padding: 6px; border: 1px solid var(--cc-border); border-radius: 4px; background: var(--cc-surface-1); max-width: 220px; font-size: 12px; }
+.cc-kit-doc .img-missing { color: var(--cc-fg-subtle); font-style: italic; }
+.cc-kit-doc .asset-box { display: inline-block; max-width: 100%; vertical-align: top; }
+.cc-kit-doc .asset-box img { max-width: 100%; height: auto; cursor: zoom-in; border-radius: 3px; }
+.cc-kit-doc .asset-box.pending, .cc-kit-doc .asset-box.failed { min-width: 120px; min-height: 60px; border: 1px dashed var(--cc-border-strong); border-radius: 4px; padding: 6px; color: var(--cc-fg-subtle); font-size: 12px; }
+.cc-kit-doc .asset-box.pending img, .cc-kit-doc .asset-box.failed img { display: none; }
+.cc-kit-doc .asset-box.pending::after { content: 'Loading image…'; }
+.cc-kit-doc .asset-box.failed::after { content: attr(data-alt); font-style: italic; }
+.cc-kit-doc.mail { max-width: 760px; padding: 24px 28px 48px; font-size: 15px; line-height: 1.6; }
+.cc-kit-doc.mail p { margin: 0 0 12px; }
+/* Simple text: a mail's own headings in the UI's sans, larger than the body, with air above them. */
+.cc-kit-doc.mail .mail-body :is(h1, h2, h3, h4, h5, h6) { margin: 1.4em 0 .5em; font-family: var(--cc-font-ui, system-ui, sans-serif); font-weight: 650; line-height: 1.3; }
+.cc-kit-doc.mail .mail-body h1 { font-size: 1.45em; }
+.cc-kit-doc.mail .mail-body h2 { font-size: 1.3em; }
+.cc-kit-doc.mail .mail-body h3 { font-size: 1.17em; }
+.cc-kit-doc.mail .mail-body :is(h4, h5, h6) { font-size: 1.05em; }
+.cc-kit-doc.mail .mail-body > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+/* Folded parts of a mail (quoted history): a small pill, not a box; open, the text under it. */
+.cc-kit-doc.mail details { margin: 6px 0 12px; padding: 0; border: 0; border-radius: 0; }
+.cc-kit-doc.mail summary { display: inline-block; padding: 1px 10px; border-radius: 10px; background: var(--cc-surface-2); color: var(--cc-fg-subtle); font: 12px/1.6 var(--cc-font-ui, system-ui, sans-serif); list-style: none; cursor: pointer; }
+.cc-kit-doc.mail summary::-webkit-details-marker { display: none; }
+.cc-kit-doc.mail summary:hover { color: var(--cc-fg); }
+.cc-kit-doc.mail details[open] > summary { margin-bottom: 10px; }
+.cc-kit-doc.mail > h1:first-child { margin: 0 0 14px; font-size: 21px; line-height: 1.3; font-weight: 650; letter-spacing: -.01em; }
+.cc-kit-doc.mail a { color: var(--cc-accent); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--cc-accent) 35%, transparent); }
+.cc-kit-doc.mail a:hover, .cc-kit-doc.mail a:focus-visible { border-bottom-color: var(--cc-accent); }
+.cc-kit-doc.mail .mail-msg + .mail-msg { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--cc-border); }
+.cc-kit-doc.mail .mail-head { display: flex; gap: 12px; align-items: flex-start; padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--cc-border); font-size: 14px; line-height: 1.45; }
+.cc-kit-doc.mail .mail-avatar {
+  flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  background: color-mix(in srgb, var(--cc-status-working) 16%, transparent); color: color-mix(in srgb, var(--cc-status-working) 75%, var(--cc-fg));
+}
+.cc-kit-doc.mail .mail-who { flex: 1; min-width: 0; }
+.cc-kit-doc.mail .mail-from { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+.cc-kit-doc.mail .mail-name { font-weight: 600; }
+.cc-kit-doc.mail .mail-addr { color: var(--cc-fg-subtle); font-size: 13px; }
+.cc-kit-doc.mail .mail-to { color: var(--cc-fg-muted); font-size: 13px; }
+.cc-kit-doc.mail .mail-when { flex: none; text-align: right; color: var(--cc-fg-muted); font-size: 13px; }
+.cc-kit-doc.mail .mail-chip {
+  display: inline-block; margin-top: 4px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .03em;
+  text-transform: uppercase; background: color-mix(in srgb, var(--cc-status-working) 16%, transparent); color: color-mix(in srgb, var(--cc-status-working) 75%, var(--cc-fg));
+}
+.cc-kit-doc.mail .mail-related {
+  display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding: 10px 14px; font-size: 14px; line-height: 1.45;
+  border: 1px solid var(--cc-border); border-radius: 10px; background: var(--cc-surface-1);
+}
+.cc-kit-doc.mail .mail-badge {
+  flex: none; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; letter-spacing: .03em;
+  background: color-mix(in srgb, var(--cc-status-working) 16%, transparent); color: color-mix(in srgb, var(--cc-status-working) 75%, var(--cc-fg));
+}
+.cc-kit-doc.mail .mail-related-main { flex: 1; min-width: 0; }
+.cc-kit-doc.mail .mail-related-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
+.cc-kit-doc.mail .mail-related-meta { color: var(--cc-fg-muted); font-size: 12px; }
+.cc-kit-doc.mail .mail-arrow { color: var(--cc-fg-subtle); }
+.cc-kit-doc.mail .mail-status-to { color: var(--cc-status-waiting); font-weight: 600; }
+.cc-kit-doc.mail a.mail-related-open, .cc-kit-doc.mail a.mail-cta {
+  display: inline-block; padding: 5px 12px; border: 1px solid var(--cc-border-strong); border-radius: 7px; color: var(--cc-fg);
+  font-size: 13px; font-weight: 550; line-height: 1.4; background: var(--cc-bg);
+}
+.cc-kit-doc.mail a.mail-related-open { flex: none; }
+.cc-kit-doc.mail a.mail-related-open:hover, .cc-kit-doc.mail a.mail-cta:hover { border-color: var(--cc-accent); }
+.cc-kit-doc.mail .mail-images-bar {
+  display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin: 0 0 14px; padding: 8px 12px; border-radius: 8px;
+  background: var(--cc-surface-1); color: var(--cc-fg-muted); font-size: 12px; line-height: 1.45;
+}
+.cc-kit-doc.mail .mail-images-text { flex: 1 1 260px; min-width: 0; }
+.cc-kit-doc.mail .mail-note { color: var(--cc-fg-muted); font-size: 13px; }
+.cc-kit-doc.mail .asset-box.failed:has(> img.mail-remote), .cc-kit-doc.mail .asset-box.pending:has(> img.mail-remote) {
+  display: inline-flex; align-items: center; min-width: 0; min-height: 0; padding: 0 7px; vertical-align: 1px;
+  border: 1px dashed var(--cc-border-strong); border-radius: 5px; color: var(--cc-fg-subtle); font-size: 12px; line-height: 1.6;
+}
+.cc-kit-doc.mail .asset-box.pending:has(> img.mail-remote)::after { content: attr(data-alt); font-style: normal; }
+.cc-kit-doc.mail .asset-box.failed:has(> img.mail-remote)::after { font-style: normal; }
+.cc-kit-doc.mail .asset-box.pending:has(> img.mail-minor), .cc-kit-doc.mail .asset-box.failed:has(> img.mail-minor) { display: none; }
+.cc-kit-doc.mail details.mail-footer { margin-top: 22px; padding: 10px 0 0; border: none; border-top: 1px solid var(--cc-border); border-radius: 0; color: var(--cc-fg-subtle); font-size: 12.5px; }
+.cc-kit-doc.mail details.mail-footer > summary { font-weight: 500; color: var(--cc-fg-muted); }
+.cc-kit-doc.mail details.mail-footer a { color: var(--cc-fg-muted); border-bottom-color: color-mix(in srgb, var(--cc-fg-muted) 35%, transparent); }
+.cc-kit-doc [data-part][hidden] { display: none !important; }
+/* Noted text: CSS custom highlights (document.mjs), no element around the text. Amber, the notes' colour (their cards
+   carry the same rule), never the accent that links use. */
+::highlight(cc-kit-note) { background-color: color-mix(in srgb, var(--cc-note, #e0af68) 28%, transparent); }
+::highlight(cc-kit-note-flash) { background-color: color-mix(in srgb, var(--cc-accent) 35%, transparent); }
+
+/* ---- Shared bits ---- */
+.cc-kit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cc-kit-input { width: 100%; box-sizing: border-box; font: inherit; font-size: max(16px, 1em); color: var(--cc-fg); background: var(--cc-bg); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-s, 4px); padding: 6px 8px; resize: vertical; }
+@media (pointer: fine) { .cc-kit-input { font-size: 13px; } }
+.cc-kit-input:focus { outline: 2px solid var(--cc-accent); outline-offset: -1px; }
+.cc-kit-primary { font-weight: 600; border: 1px solid var(--cc-accent); background: var(--cc-accent); color: var(--cc-bg); }
+.cc-kit-quote { font-style: italic; color: var(--cc-fg-muted); margin: 0; }
+.cc-kit-error-line { margin: 4px 0; padding: 4px 8px; border-left: 4px solid var(--cc-status-ended); background: var(--cc-bg-error); color: var(--cc-fg); font-size: 12px; }
+.cc-kit-error-line[hidden], .cc-kit-error[hidden] { display: none; }
+
+/* ---- Selection menu (a row: ✦ Ask about this, ✎ Note, → Discuss) ---- */
+.cc-kit-selmenu { position: fixed; z-index: 10; display: flex; flex-direction: column; gap: 3px; padding: 3px; background: var(--cc-bg-menu, var(--cc-surface-2)); border: 1px solid var(--cc-border-strong); border-radius: 8px; box-shadow: 0 6px 20px var(--cc-shadow); }
+.cc-kit-selmenu[hidden] { display: none; }
+.cc-kit-selmenu-row { display: flex; gap: 0; }
+.cc-kit-selmenu-row button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-fg); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.cc-kit-selmenu-row button:hover, .cc-kit-selmenu-row button:focus-visible { background: var(--cc-surface-3); }
+.cc-kit-selmenu-error { max-width: 320px; }
+
+/* ---- Note box at a selection ---- */
+.cc-kit-notebox { position: fixed; z-index: 11; width: 340px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 10px; background: var(--cc-bg-menu, var(--cc-surface-2)); border: 1px solid var(--cc-border-strong); border-radius: 8px; box-shadow: 0 10px 30px var(--cc-shadow); }
+.cc-kit-notebox .cc-kit-note-q { max-height: 60px; overflow: hidden; margin-bottom: 8px; }
+.cc-kit-notebox .cc-kit-input { display: block; padding: 8px; border-color: var(--cc-border-strong); border-radius: 6px; resize: none; }
+.cc-kit-notebox-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: nowrap; }
+.cc-kit-notebox-hint { color: var(--cc-fg-subtle); font-size: 11px; }
+.cc-kit-notebox [hidden] { display: none; }
+
+/* ---- Toast ---- */
+.cc-kit-toast { position: fixed; z-index: 50; bottom: 22px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); box-sizing: border-box; padding: 10px 14px; background: var(--cc-bg-menu, var(--cc-surface-2)); color: var(--cc-fg); border: 1px solid var(--cc-border-strong); border-radius: 8px; box-shadow: 0 8px 24px var(--cc-shadow); font-size: 13px; }
+
+/* ---- Notes (the mock-up's cards; the field at the foot adds a note on the whole document) ---- */
+.cc-kit-notes { display: flex; flex-direction: column; min-height: 0; }
+.cc-kit-notes [hidden] { display: none; }
+.cc-kit-notes-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.cc-kit-notes-foot { flex: none; padding: 10px 14px; border-top: 1px solid var(--cc-border); }
+.cc-kit-notes-foot .cc-kit-input { display: block; padding: 8px; border-color: var(--cc-border-strong); border-radius: 6px; resize: none; }
+.cc-kit-notes-row { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 8px; }
+.cc-kit-notes-empty { margin: 0; padding: 12px 0; color: var(--cc-fg-subtle); font-size: 12px; }
+.cc-kit-notes-empty b { color: var(--cc-fg-muted); }
+.cc-kit-note { position: relative; margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--cc-border); border-radius: 8px; overflow-wrap: anywhere; }
+.cc-kit-note-placed { cursor: pointer; }
+.cc-kit-note-placed:hover { border-color: var(--cc-border-strong); }
+/* The note's quote: an amber rule, the colour of the noted text in the document. */
+.cc-kit-note-q { display: block; width: 100%; box-sizing: border-box; margin: 0 0 4px; padding: 0 0 0 8px; border: 0; border-left: 2px solid var(--cc-note, #e0af68); border-radius: 0; background: none; color: var(--cc-fg-muted); font: inherit; font-size: 12px; text-align: left; cursor: inherit; }
+button.cc-kit-note-q:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 2px; }
+.cc-kit-note-text { white-space: pre-wrap; padding-right: 22px; }
+.cc-kit-note-empty { color: var(--cc-fg-subtle); font-style: italic; }
+.cc-kit-note-by { display: block; margin-top: 2px; color: var(--cc-fg-subtle); font-size: 11px; }
+.cc-kit-note .cc-kit-input { display: block; margin-top: 4px; padding: 8px; border-color: var(--cc-border-strong); border-radius: 6px; }
+/* Edit and Remove: a small menu behind ⋯, which shows on hover, on focus, and while its menu is open. */
+.cc-kit-note-more { position: absolute; top: 4px; right: 4px; width: 26px; height: 22px; padding: 0; border: 0; font-size: 16px; line-height: 1; border-radius: 5px; background: transparent; color: var(--cc-fg-muted); cursor: pointer; opacity: 0; }
+.cc-kit-note:hover .cc-kit-note-more, .cc-kit-note-more:focus-visible, .cc-kit-note-more[aria-expanded="true"] { opacity: 1; }
+.cc-kit-note-more:hover, .cc-kit-note-more[aria-expanded="true"] { background: var(--cc-surface-3); color: var(--cc-fg); }
+@media (hover: none) { .cc-kit-note-more { opacity: 1; } }
+.cc-kit-note-menu { position: absolute; z-index: 3; top: 28px; right: 4px; display: flex; flex-direction: column; min-width: 110px; padding: 4px; background: var(--cc-bg-menu, var(--cc-surface-2)); border: 1px solid var(--cc-border-strong); border-radius: 8px; box-shadow: 0 10px 30px var(--cc-shadow); }
+.cc-kit-note-menu button { height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--cc-fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.cc-kit-note-menu button:hover, .cc-kit-note-menu button:focus-visible { background: var(--cc-surface-3); }
+.cc-kit-note-draft { margin: 6px 0; padding: 6px; border: 1px dashed var(--cc-border-strong); border-radius: var(--cc-radius-s, 4px); }
+.cc-kit-note-draft[hidden] { display: none; }
+.cc-kit-global { margin: 8px 0; }
+.cc-kit-global[hidden], .cc-kit-global [hidden] { display: none; }
+.cc-kit-global-open { background: none; border: 1px dashed var(--cc-border-strong); color: var(--cc-fg-muted); padding: 4px 8px; border-radius: var(--cc-radius-s, 4px); cursor: pointer; }
+.cc-kit-global-text { white-space: pre-wrap; }
+
+/* ---- Ask: the transcript fills the tab, the input sits at its foot ---- */
+.cc-kit-ask { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.cc-kit-ask [hidden] { display: none; }
+.cc-kit-ask-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.cc-kit-ask-foot { flex: none; padding: 10px 14px; border-top: 1px solid var(--cc-border); }
+.cc-kit-ask-empty { margin: 0; padding: 12px 0; color: var(--cc-fg-subtle); font-size: 12px; }
+.cc-kit-ask-empty b { color: var(--cc-fg-muted); }
+.cc-kit-msg { margin-bottom: 12px; overflow-wrap: anywhere; }
+/* A hairline too: in a light theme surface-2 is close to the drawer's own colour, and the bubble needs a shape. */
+.cc-kit-msg-me { padding: 8px 10px; border: 1px solid var(--cc-border); border-radius: 8px; background: var(--cc-surface-2); }
+.cc-kit-msg-q { margin-bottom: 6px; padding-left: 8px; border-left: 2px solid var(--cc-accent); color: var(--cc-fg-muted); font-size: 12px; }
+.cc-kit-msg-lbl { margin-bottom: 2px; color: var(--cc-fg-subtle); font-size: 11px; }
+.cc-kit-turn-q { white-space: pre-wrap; }
+.cc-kit-turn-tool { margin: 2px 0; color: var(--cc-fg-subtle); font-size: 12px; }
+.cc-kit-turn-tool::before { content: "⚙ "; }
+.cc-kit-turn-a > :first-child { margin-top: 0; }
+.cc-kit-turn-a > :last-child { margin-bottom: 0; }
+.cc-kit-turn-a pre { overflow-x: auto; padding: 6px 8px; background: var(--cc-surface-2); border-radius: 4px; }
+.cc-kit-turn-a code { font-family: var(--cc-font-mono, ui-monospace, monospace); font-size: 12.5px; }
+.cc-kit-md-url { color: var(--cc-fg-muted); font-size: 12px; overflow-wrap: anywhere; }
+.cc-kit-turn-live .cc-kit-turn-a::after { content: "▍"; color: var(--cc-fg-subtle); }
+.cc-kit-ask-status { margin: 0; color: var(--cc-fg-muted); font-size: 12px; }
+.cc-kit-ask-status:empty { display: none; }
+.cc-kit-ask-quote { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 8px; padding: 6px 8px; border-left: 2px solid var(--cc-accent); border-radius: 0 6px 6px 0; background: var(--cc-surface-2); color: var(--cc-fg-muted); font-size: 12px; }
+.cc-kit-ask-quote-text { flex: 1; max-height: 54px; overflow: hidden; overflow-wrap: anywhere; }
+.cc-kit-ask-quote-x { flex: none; padding: 0 2px; border: none; background: none; color: var(--cc-fg-subtle); font: inherit; cursor: pointer; }
+.cc-kit-ask-quote-x:hover { color: var(--cc-fg); }
+.cc-kit-ask-context { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; color: var(--cc-fg-subtle); font-size: 11px; }
+.cc-kit-ask-context-text { flex: 1; min-width: 0; }
+.cc-kit-ask-end { flex: none; height: auto; padding: 0; border: 0; background: none; color: var(--cc-fg-muted); font: inherit; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.cc-kit-ask-end:hover { background: none; color: var(--cc-fg); }
+.cc-kit-ask-end[hidden] { display: none; }
+.cc-kit-ask-foot .cc-kit-input { display: block; padding: 8px; border-color: var(--cc-border-strong); border-radius: 6px; resize: none; }
+.cc-kit-ask-row { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; margin-top: 8px; }
+/* The picks give way first (the selects narrow), so the row never wraps in the drawer. */
+.cc-kit-ask-picks { display: inline-flex; flex: 0 1 auto; gap: 6px; min-width: 0; }
+.cc-kit-ask-picks select { flex: 0 1 auto; min-width: 0; max-width: 110px; }
+/* The buttons stay together at the right; when End chat shows beside two picks, they take a line of their own. */
+.cc-kit-ask-actions { display: inline-flex; flex: none; gap: 6px; align-items: center; margin-left: auto; }
+.cc-kit-ask-actions .cc-kit-ghost { padding-left: 8px; padding-right: 8px; }
+.cc-kit-ghost { border-color: transparent; background: transparent; color: var(--cc-fg-muted); }
+.cc-kit-ghost:hover { background: var(--cc-surface-2); color: var(--cc-fg); }
+/* A tab whose panel holds the Ask or the Notes gives it the whole height and no padding of its own: the Ask's body scrolls, its foot
+   stays at the bottom with its rule from edge to edge. */
+.cc-kit-tabbody:has(> [role="tabpanel"]:not([hidden]) > :is(.cc-kit-ask, .cc-kit-notes)) { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.cc-kit-tabbody > [role="tabpanel"]:not([hidden]):has(> :is(.cc-kit-ask, .cc-kit-notes)) { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.cc-kit-tabbody > [role="tabpanel"] > :is(.cc-kit-ask, .cc-kit-notes) { flex: 1 1 auto; min-height: 0; }
+/* What a page puts beside them in the tab (the note for Claude) keeps the tab's margins. */
+.cc-kit-tabbody > [role="tabpanel"]:has(> :is(.cc-kit-ask, .cc-kit-notes)) > :not(.cc-kit-ask, .cc-kit-notes) { flex: none; margin: 0 14px 12px; }
+
+/* ---- Side tabs (under 700 px: a bottom bar; a chosen tab opens full height with "← Back") ---- */
+.cc-kit-tabs { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.cc-kit-tabbar { display: flex; gap: 2px; border-bottom: 1px solid var(--cc-border); }
+.cc-kit-tab { background: none; border: none; border-bottom: 2px solid transparent; padding: 6px 10px; color: var(--cc-fg-muted); cursor: pointer; }
+.cc-kit-tab.cc-kit-tab-on { color: var(--cc-fg); font-weight: 600; border-bottom-color: var(--cc-accent); }
+.cc-kit-tabbody { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px; }
+.cc-kit-tabbody > [hidden] { display: none; }
+.cc-kit-tab-back { display: none; }
+@media (max-width: 700px) {
+  .cc-kit-tabs:not(.cc-kit-drawer) { flex-direction: column-reverse; }
+  .cc-kit-tabs:not(.cc-kit-drawer) .cc-kit-tabbar { border-bottom: none; border-top: 1px solid var(--cc-border); }
+  .cc-kit-tabs:not(.cc-kit-tabs-open):not(.cc-kit-drawer) .cc-kit-tabbody { display: none; }
+  .cc-kit-tabs.cc-kit-tabs-open { position: fixed; inset: 0; z-index: 5; background: var(--cc-bg); }
+  .cc-kit-tabs.cc-kit-tabs-open .cc-kit-tab-back { display: inline-block; margin-bottom: 6px; }
+}
+
+/* ---- Drawer (side tabs with drawer: true): over the right edge, the document under it never reflows ---- */
+.cc-kit-tabs.cc-kit-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 6; width: 380px; max-width: 100vw; box-sizing: border-box; background: var(--cc-surface-1, var(--cc-bg)); border-left: 1px solid var(--cc-border); box-shadow: -4px 0 16px var(--cc-shadow); }
+.cc-kit-tabs.cc-kit-drawer[hidden] { display: none; }
+.cc-kit-drawer .cc-kit-tabbar { flex: none; align-items: center; gap: 2px; padding: 8px 10px 0; }
+.cc-kit-drawer .cc-kit-tab { height: 30px; padding: 0 10px; border-bottom: none; border-radius: 6px 6px 0 0; }
+.cc-kit-drawer .cc-kit-tab.cc-kit-tab-on { font-weight: inherit; box-shadow: inset 0 -2px 0 var(--cc-accent); }
+.cc-kit-grow { flex: 1; }
+.cc-kit-drawer-close { background: none; border: none; color: var(--cc-fg-muted); padding: 4px 8px; cursor: pointer; }
+.cc-kit-drawer-close:hover { color: var(--cc-fg); }
+@media (max-width: 700px) { .cc-kit-tabs.cc-kit-drawer { width: 100vw; border-left: none; } }
+/* The open drawer pushes the page's column: it reflows in the width left beside it (the mock-up's drawer). */
+@media (min-width: 701px) { :root.cc-kit-drawer-pushed { padding-right: 380px; } }
+
+/* ---- Original frame ---- */
+/* The paper: the sender's design across the column, rounded, no border. A measured frame takes its document's height
+   from the frame's own report (original-frame.mjs), so only the window scrolls; until then (or when a page did not
+   vendor the measuring script) mountOriginal sets about the document's own height, at most 70vh; 70vh is only the
+   height of a frame made some other way. */
+.cc-kit-original-frame { display: block; width: 100%; height: 70vh; border: 0; border-radius: 8px; background: #fff; color-scheme: light; }
+
+/* ---- Discuss button, error state ---- */
+.cc-kit-discuss { cursor: pointer; }
+.cc-kit-error { max-width: 560px; margin: 24px auto; padding: 12px 16px; border-left: 4px solid var(--cc-status-ended); border-radius: 4px; background: var(--cc-bg-error); color: var(--cc-fg); }
+.cc-kit-error-text { margin: 0 0 8px; }
