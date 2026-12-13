@@ -59,9 +59,10 @@ body { margin: 0; font: var(--cc-text-m) / 1.45 var(--cc-font-ui); color: var(--
 .sugg button { height: 24px; font-size: 12px; }
 
 /* speaker colours: theme variables only */
-.c0 { color: var(--cc-status-working); } .c1 { color: var(--cc-accent); } .c2 { color: var(--cc-status-waiting); }
-.c3 { color: var(--cc-note, var(--cc-status-needs-permission)); } .c4 { color: var(--cc-status-needs-permission); }
-.c5 { color: var(--cc-status-ended); } .c6 { color: var(--cc-fg-muted); } .c7 { color: var(--cc-fg); }
+/* speaker colours: the theme's project colours, eight hues apart from the accent the times and links use */
+.c0 { color: var(--cc-project-blue); } .c1 { color: var(--cc-project-green); } .c2 { color: var(--cc-project-purple); }
+.c3 { color: var(--cc-project-yellow); } .c4 { color: var(--cc-project-teal); } .c5 { color: var(--cc-project-red); }
+.c6 { color: var(--cc-project-orange); } .c7 { color: var(--cc-project-grey); }
 
 /* ---- the transcript ---- */
 .main { position: relative; flex: 1; min-width: 0; overflow: auto; }

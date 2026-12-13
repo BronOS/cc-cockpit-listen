@@ -2,7 +2,9 @@
 // The meeting window's UI (overlay/*.js) on the overlay kit's own fake DOM (test/helpers/kit-fake-dom.mjs): the rows
 // and the RenderedDocument adapter the kit's notes and selection menu run on, the speaker box, the Summary card, the
 // keys and the layouts. The kit runs as the page runs it, a classic script in its own realm.
-const test = require('node:test')
+const nodeTest = require('node:test')
+// Every test has a time cap, so a red test fails in seconds even when a fake loops.
+const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn)
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -430,7 +432,7 @@ test("ui: talk time leaves out the call's echo", () => {
   assert.deepEqual(RL.talkTimes(v), [{ label: 'Me', seconds: 10 }, { label: 'Speaker 1', seconds: 6 }])
 })
 
-// ---------- the whole page, on fakes of the session and the player (task 02's published API) ----------
+// ---------- the whole page, on fakes of the session and the player (their published API) ----------
 
 const M = require('../overlay/meeting.js')
 
@@ -484,6 +486,7 @@ const LOGIC = {
     if (ev.type === 'userScroll') return { ...s, follow: false, pill: s.playing }
     if (ev.type === 'play') return { ...s, follow: !s.query, playing: true, pill: false }
     if (ev.type === 'back') return { ...s, follow: true, pill: false }
+    if (ev.type === 'pause') return { ...s, playing: false, pill: false }
     return s
   },
   searchHits: (lines, names, topics, q) => {
@@ -645,4 +648,46 @@ test('ui: in the search, Enter goes to the next hit, Shift+Enter to the one befo
   D.byTag(P.root, 'button').find((b) => b.getAttribute('aria-label') === 'Clear the search').click()
   assert.equal(P.q.value, '')
   assert.equal(P.cnt.textContent, '')
+})
+
+test('ui: following: the person scrolling while it plays (wheel, PageDown) shows the pill, and the pill goes back', async () => {
+  const { doc, player, P } = await page()
+  assert.equal(P.pill.hidden, true)
+  player.emit('state', { play: 'playing', clip: null, underruns: 0 })
+  assert.equal(P.follow().playing, true, 'the sound starting starts following')
+  P.main.dispatch('wheel')
+  assert.equal(P.pill.hidden, false)
+  P.pill.click()
+  assert.equal(P.pill.hidden, true)
+  doc.dispatch('keydown', { key: 'PageDown' })
+  assert.equal(P.pill.hidden, false, 'paging by keys is scrolling too')
+  player.emit('state', { play: 'paused', clip: null, underruns: 0 })
+  assert.equal(P.follow().playing, false)
+  assert.equal(P.pill.hidden, true)
+})
+
+test('ui: the more menu offers Prepare again on a done analysis, not while one runs, and never for a draft', async () => {
+  const labels = (m) => m.childNodes.filter((n) => n.tagName === 'BUTTON').map((b) => b.textContent)
+  const done = await page({ analysis: { analysis: ANALYSIS, stale: false }, prep: { state: 'done' } })
+  assert.ok(labels(done.P.moreMenu()).includes('Prepare again'))
+  done.D.button(done.P.moreMenu(), 'Prepare again').click()
+  assert.deepEqual(done.session.calls.at(-1), ['prepare', undefined])
+  const running = await page({ analysis: { analysis: ANALYSIS, stale: false }, prep: { state: 'running' } })
+  assert.ok(!labels(running.P.moreMenu()).includes('Prepare again'))
+  const none = await page({ analysis: null, prep: { state: 'none' } })
+  assert.ok(!labels(none.P.moreMenu()).includes('Prepare again'), 'the card has Prepare with Claude')
+})
+
+test('ui: the box on an unnamed speaker says once to name it first; each clip keeps a disabled Use as sample', async () => {
+  const { doc, b } = await box()
+  assert.match(B.clipsHead(VIEW, 'Speaker 2'), /^Clips, longest first\. Name this speaker to pick clean ones as voice samples\.$/)
+  b.open(VIEW, 'Speaker 2', 2, null)
+  const { byTag } = await dom()
+  const labels = byTag(doc.body, 'label')
+  assert.ok(labels.length >= 1)
+  for (const l of labels) {
+    assert.equal(l.textContent, 'Use as sample')
+    assert.notEqual(byTag(l, 'input')[0].getAttribute('disabled'), null)
+  }
+  assert.ok(!doc.body.textContent.includes('Name this speaker first'), 'said once, in the head, not per clip')
 })

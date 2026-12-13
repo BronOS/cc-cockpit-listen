@@ -645,6 +645,8 @@
           return !!(s && !s.isCollapsed && String(s).length)
         })(),
       }
+      // Paging through the transcript by keys is the person's own scrolling too (the browser does the scroll).
+      if (!ctx.field && !ctx.popup && ['PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) userScroll()
       const act = keyAction(e, ctx)
       if (!act) return
       if (act !== 'search' && !hasAudio()) return
@@ -713,7 +715,14 @@
       const ls = lines()
       if (Number.isInteger(g.index) && ls.some((l) => l.i === g.index)) flash(g.index) // never plays
     })
+    let lastPlay = player.state().play
     player.on('state', (p) => {
+      // Following starts and stops with the sound (a clip in the box plays without moving the transcript).
+      const playing = p.play === 'playing' || p.play === 'loading'
+      const was = lastPlay === 'playing' || lastPlay === 'loading'
+      lastPlay = p.play
+      if (!p.clip && playing && !was) follow('play')
+      else if (!playing && was) follow('pause')
       drawBar()
       if (box.isOpen()) box.playing(p.clip)
     })
@@ -730,7 +739,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api
   else {
     globalThis.ListenMeeting = api
-    // The page: everything comes from the session (task 02's module), started once the scripts have loaded.
+    // The page: everything comes from the session module, started once the scripts have loaded.
     if (typeof document !== 'undefined' && globalThis.ListenSession && globalThis.ListenPlayer) {
       const session = globalThis.ListenSession.create({ panel: globalThis.ccPanel, kit: globalThis.ccKit })
       const player = globalThis.ListenPlayer.create({ session })

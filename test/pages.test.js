@@ -1,7 +1,9 @@
 'use strict'
 // The pages' decisions (panels/listen/logic.js, settings/logic.js), DOM-free.
 
-const test = require('node:test')
+const nodeTest = require('node:test')
+// Every test has a time cap, so a red test fails in seconds.
+const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn)
 const assert = require('node:assert/strict')
 const P = require('../panels/listen/logic')
 const S = require('../settings/logic')
