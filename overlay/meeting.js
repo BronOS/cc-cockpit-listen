@@ -738,7 +738,7 @@
         if (d.labels || d.suggested || (d.lines && d.lines.length)) runSearch(false)
       }
       // The box shows names, ticks and counts from the view: drawn again on any change that may touch them.
-      if (box.isOpen() && v && (d.labels || d.clips || d.suggested || d.known || (d.lines && d.lines.length))) box.refresh(v)
+      if (box.isOpen() && v && (d.labels || d.clips || d.suggested || d.known || (d.lines && d.lines.length))) box.refresh(v, { playing: player.state().clip })
       if (d.labels || d.suggested || d.rejected || d.known || (d.lines && d.lines.length)) {
         drawFilter()
         drawRail()
@@ -760,7 +760,7 @@
       if (d.kind === 'clip' || d.kind === 'play') return
       if (!d.ok) {
         // A refused tick leaves the box as the view says (the box unchecks it).
-        if (d.kind === 'tick' && box.isOpen() && view()) box.refresh(view())
+        if (d.kind === 'tick' && box.isOpen() && view()) box.refresh(view(), { playing: player.state().clip })
         return toast(d.text || 'That did not work.', { error: true })
       }
       const warn = d.warn && d.warn.name ? ' · sounds like ' + d.warn.name + (Number.isFinite(d.warn.score) ? ' (' + d.warn.score.toFixed(2) + ')' : '') : ''

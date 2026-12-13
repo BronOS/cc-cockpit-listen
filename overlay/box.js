@@ -98,7 +98,10 @@
    * what session.fix takes.
    */
   function reassignChoices(view, line) {
-    const own = currentLabel(view, line) || line.label
+    // From where the line is now: a line moved to a name with no label of its own is under none, so every label is
+    // offered (its old one too) and only that name is left out.
+    const own = currentLabel(view, line)
+    const movedTo = line.fix === 'moved' && !own && line.speaker ? line.speaker : null
     const out = []
     if (own !== 'Me' && line.fix !== 'me') out.push({ label: 'Me', to: 'me' })
     const onLabels = new Set()
@@ -108,7 +111,7 @@
       if (l.name) onLabels.add(l.name.toLowerCase())
     }
     const ownName = (labelRow(view, own) || {}).name
-    const known = ((view && view.known) || []).filter((n) => !onLabels.has(n.toLowerCase()) && n !== ownName)
+    const known = ((view && view.known) || []).filter((n) => !onLabels.has(n.toLowerCase()) && n !== ownName && n !== movedTo)
     if (known.length) out.push({ sep: true })
     for (const n of known) out.push({ label: n, to: { name: n } })
     out.push({ sep: true }, { label: 'New name…', newName: true })
@@ -201,7 +204,7 @@
         on.toast && on.toast('“Me” is your microphone. A wrong line: its ⋯ › Not me: the call\'s echo')
         return null
       }
-      current = { label, lineIndex, anchor, o: x, typed: typeof x.value === 'string' ? x.value : null }
+      current = { label, lineIndex, anchor, o: x, typed: typeof x.value === 'string' ? x.value : null, input: null, list: null }
       const l = labelRow(view, label)
       const shown = shownName(view, label)
       const sug = suggestionOf(view, label)
@@ -217,6 +220,7 @@
       })
       const known = el(doc, 'datalist', { id: listId }, ...((view && view.known) || []).map((n) => el(doc, 'option', { value: n })))
       box.appendChild(el(doc, 'div', { class: 'nm' }, input, known))
+      current.input = input
       const err = el(doc, 'p', { class: 'cc-error-line', role: 'alert', hidden: true })
       const apply = (every) => {
         const name = String(input.value || '').trim()
@@ -267,6 +271,7 @@
           list.appendChild(row)
         }
         box.appendChild(list)
+        current.list = list
       }
       box.appendChild(el(doc, 'div', { class: 'foot' },
         el(doc, 'span', { class: 'grow subtle small' }, 'Everything here applies on click; Undo is in the toast.'),
@@ -276,8 +281,16 @@
         }) : null,
         btn(doc, 'Close', 'cc-ghost', close)))
       pop = box
-      place(doc, box, anchor)
-      if (!x.refresh && (!input.value || x.newName)) input.focus()
+      if (x.at) {
+        // Drawn again where it was: the element first clicked may be gone (a redrawn rail, a closed menu).
+        doc.body.appendChild(box)
+        box.style.left = x.at.left
+        box.style.top = x.at.top
+      } else place(doc, box, anchor)
+      if (x.refresh) {
+        if (x.at && x.at.scroll && current.list) current.list.scrollTop = x.at.scroll
+        if (x.at && x.at.typing) input.focus()
+      } else if (!input.value || x.newName) input.focus()
       return box
     }
 
@@ -285,10 +298,11 @@
      * The view changed (a name held, a tick landed or was refused, another window named someone): the open box is drawn
      * again from it, at the same speaker and place, keeping what the person typed.
      */
-    function refresh(view) {
+    function refresh(view, extra) {
       if (!pop || !current) return null
       const c = current
-      const o = Object.assign({}, c.o, { refresh: true })
+      const at = { left: pop.style.left, top: pop.style.top, scroll: c.list ? c.list.scrollTop : 0, typing: !!c.input && doc.activeElement === c.input }
+      const o = Object.assign({}, c.o, extra || {}, { refresh: true, at })
       if (typeof c.typed === 'string') o.value = c.typed
       else delete o.value
       return open(view, c.label, c.lineIndex, c.anchor, o)
