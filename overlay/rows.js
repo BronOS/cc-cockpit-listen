@@ -142,11 +142,32 @@
         }
       }
       if (part === null) return null
-      if (first) start = lay.starts[k] + (last ? words.indexOf(part) : words.length - part.length)
-      if (last) end = lay.starts[k] + (first ? words.indexOf(part) + part.length : part.length)
+      // A part inside one line may occur twice there ("yes … yes"): the kit anchor the note was made with says which.
+      const within = first && last ? pickOccurrence(words, part, lay.starts[k], a, lay.full) : 0
+      if (first) start = lay.starts[k] + (last ? within : words.length - part.length)
+      if (last) end = lay.starts[k] + (first ? within + part.length : part.length)
     }
     if (n < a.lineTo - a.lineFrom + 1 && Number.isInteger(a.length) && start + a.length <= lay.length) end = start + a.length
     return end > start ? { start, end } : null
+  }
+
+  /**
+   * Which occurrence of part in a line's words a note means: the one at the anchor's offset when the text is as it
+   * was, else the one its prefix leads into, else the first.
+   */
+  function pickOccurrence(words, part, base, a, full) {
+    const at = []
+    for (let p = words.indexOf(part); p >= 0; p = words.indexOf(part, p + 1)) at.push(p)
+    if (at.length < 2) return at.length ? at[0] : 0
+    if (Number.isInteger(a.at)) {
+      const hit = at.find((p) => base + p === a.at)
+      if (hit !== undefined) return hit
+    }
+    if (typeof a.prefix === 'string' && a.prefix) {
+      const hit = at.find((p) => full.slice(0, base + p).endsWith(a.prefix))
+      if (hit !== undefined) return hit
+    }
+    return at[0]
   }
 
   /**
@@ -212,14 +233,13 @@
       textNodes[k] = words
       const w = el(doc, 'span', { class: 'w' }, words)
       const tm = el(doc, 'button', { type: 'button', class: 'tm', title: audio ? 'Play from here' : null, 'aria-label': audio ? 'Play from ' + mmss(r.start) : null, disabled: audio ? null : true }, mmss(r.start), audio ? el(doc, 'span', { class: 'pl', 'aria-hidden': 'true' }, ' ▶') : null)
-      const who = el(doc, 'button', { type: 'button', class: ('who ' + (r.whoClass || '') + (Number.isInteger(r.colour) ? ' c' + r.colour : '')).trim(), title: r.whoClass === 'sg' ? 'Suggested by Claude: not confirmed' : 'Name this speaker', 'data-label': r.label || null }, r.who)
-      const gone = r.gone ? el(doc, 'span', { class: 'gone-why' }, r.goneText || 'left out') : null
-      const doubt = r.doubt ? el(doc, 'button', { type: 'button', class: 'doubt', title: 'The voice of this line sounds like another speaker', 'aria-label': 'Check the speaker of this line' }, '?') : el(doc, 'span', { class: 'doubt-none' })
+      const who = el(doc, 'button', { type: 'button', class: whoClassOf(r), title: whoTitleOf(r), 'data-label': r.label || null }, r.who)
+      const gone = goneEl(r)
+      const doubt = doubtEl(r)
       const more = el(doc, 'button', { type: 'button', class: 'more', title: 'Fix or note this line', 'aria-label': 'Line actions' }, '⋯')
       const row = el(doc, 'div', { class: 'ln' + (r.gone ? ' gone' : ''), 'data-i': r.i }, tm, who, w, gone, doubt, more)
       tm.addEventListener('click', () => on.play && on.play(r.i))
       who.addEventListener('click', () => on.name && on.name(r.i, who))
-      if (r.doubt) doubt.addEventListener('click', () => on.doubt && on.doubt(r.i, doubt))
       more.addEventListener('click', () => on.more && on.more(r.i, more))
       let timer = null
       w.addEventListener('click', () => {
@@ -236,6 +256,44 @@
         timer = null
       })
       return row
+    }
+
+    const whoClassOf = (r) => ('who ' + (r.whoClass || '') + (Number.isInteger(r.colour) ? ' c' + r.colour : '')).trim()
+    const whoTitleOf = (r) => (r.whoClass === 'sg' ? 'Suggested by Claude: not confirmed' : 'Name this speaker')
+    const goneEl = (r) => (r.gone ? el(doc, 'span', { class: 'gone-why' }, r.goneText || 'left out') : null)
+    function doubtEl(r) {
+      if (!r.doubt) return el(doc, 'span', { class: 'doubt-none' })
+      const d = el(doc, 'button', { type: 'button', class: 'doubt', title: 'The voice of this line sounds like another speaker', 'aria-label': 'Check the speaker of this line' }, '?')
+      d.addEventListener('click', () => on.doubt && on.doubt(r.i, d))
+      return d
+    }
+    const childOf = (e, c) => Array.from(e.childNodes).find((n) => n.nodeType === 1 && hasClass(n, c)) || null
+
+    /**
+     * A row changed in place: the name, the left-out mark and reason and the "?" only. The words' text node is never
+     * replaced, so a selection in it, the note and search highlights on it and the now row all survive a naming.
+     */
+    function updateRow(e, r) {
+      const who = childOf(e, 'who')
+      if (who) {
+        who.textContent = r.who
+        who.setAttribute('class', whoClassOf(r))
+        who.setAttribute('title', whoTitleOf(r))
+        if (r.label) who.setAttribute('data-label', r.label)
+        else who.removeAttribute('data-label')
+      }
+      if (r.gone) addClass(e, 'gone')
+      else dropClass(e, 'gone')
+      const oldGone = childOf(e, 'gone-why')
+      const oldDoubt = childOf(e, 'doubt') || childOf(e, 'doubt-none')
+      if (oldGone) e.removeChild(oldGone)
+      const g = goneEl(r)
+      if (g) e.insertBefore(g, oldDoubt)
+      if (oldDoubt) {
+        const d = doubtEl(r)
+        e.insertBefore(d, oldDoubt)
+        e.removeChild(oldDoubt)
+      }
     }
 
     function render(next, extra) {
@@ -262,18 +320,19 @@
 
     /** Replace rows in place (a delta) when their words are unchanged, so offsets and a live selection stay. */
     function patch(changed) {
+      const next = []
       for (const r0 of changed) {
         const k = rows.findIndex((r) => r.i === r0.i)
         if (k < 0) return false
         const r = Object.assign({}, r0, { words: wordsOf(r0.words) })
-        if (r.words !== rows[k].words) return false // the text changed: the caller redraws everything
+        if (r.words !== rows[k].words || r.start !== rows[k].start) return false // the text changed: the caller redraws everything
+        next.push([k, r])
+      }
+      const same = (a, b) => a.who === b.who && a.whoClass === b.whoClass && a.colour === b.colour && a.gone === b.gone && a.goneText === b.goneText && !!a.doubt === !!b.doubt && a.label === b.label && a.spk === b.spk
+      for (const [k, r] of next) {
+        const old = rows[k]
         rows[k] = r
-        const e = rowEl(r, k)
-        if (k === nowK) addClass(e, 'now')
-        if (rowEls[k].hidden) e.hidden = true
-        root.insertBefore(e, rowEls[k])
-        root.removeChild(rowEls[k])
-        rowEls[k] = e
+        if (!same(old, r)) updateRow(rowEls[k], r)
       }
       if (filter) applyFilter()
       return true
