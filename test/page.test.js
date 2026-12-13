@@ -610,6 +610,49 @@ test("page: player, a person skipping by keys never meets the host's cap", T_OPT
   assert.ok(plays().length < 200, 'fewer asks than seeks: ' + plays().length)
 })
 
+test('page: player, after a burst of taps the sound comes within a second of the last', T_OPTS, () => {
+  for (const [start, gap, n] of [[0, 0.16, 26], [7.6, 0.16, 30], [0, 0.25, 30]]) {
+    const { ar, p, sess, rateErrors } = playerRig({ ok: true, rate: 16000, seconds: 3600, parts: 360, gain: 1 })
+    sess.auto = true
+    let t = start
+    p.play(t)
+    ar.advanceTo(2)
+    for (let k = 0; k < n; k++) {
+      t += 5
+      p.seek(t)
+      ar.advanceTo(ar.clock.t + gap)
+    }
+    const stop = ar.clock.t
+    ar.advanceTo(stop + 1)
+    assert.equal(p.state().play, 'playing', 'sound within 1 s of the last tap (from ' + start + ', every ' + gap + ' s)')
+    assert.equal(rateErrors(), 0)
+  }
+})
+
+test('page: player, a play with nothing left to schedule ends paused, not loading', T_OPTS, () => {
+  // A grown recording (55 s, opened at 30) played to its end, then played from 52 while the host answers 'range'
+  // for that part: nothing of this play was scheduled, so it ends at once instead of waiting in 'loading'.
+  const audio = { ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1, hostSeconds: 55 }
+  const { ar, p, sess } = playerRig(audio)
+  sess.auto = true
+  p.play(25)
+  ar.advanceTo(80)
+  audio.hostSeconds = 50
+  p.play(52)
+  ar.advanceTo(81)
+  assert.equal(p.state().play, 'paused')
+})
+
+test('page: player, a grown recording can be sought to its real end after it finished', T_OPTS, () => {
+  const { ar, p, sess } = playerRig({ ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1, hostSeconds: 55 })
+  sess.auto = true
+  p.play(25)
+  ar.advanceTo(80)
+  assert.ok(Math.abs(p.position() - 55) < 0.1)
+  p.seek(53)
+  assert.ok(Math.abs(p.position() - 53) < 1e-9, 'the seek is not cut at the last not-last part (50 s)')
+})
+
 test('page: player, a growing recording plays on past the end it was opened with', T_OPTS, () => {
   const audio = { ok: true, rate: 16000, seconds: 30, parts: 3, gain: 1, hostSeconds: 55 }
   const { ar, p, sess, plays } = playerRig(audio)
