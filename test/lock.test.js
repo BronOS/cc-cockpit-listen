@@ -229,3 +229,30 @@ test('lock: the pass lock keeps its path for the whole pass, even when the meeti
   K.releasePass(lock)
   assert.deepEqual(fs.readdirSync(path.join(home, 'locks')), [])
 })
+
+test('lock: a taker that died between its write and its check leaves its number on top: the holder keeps its lock', { timeout: 5000 }, () => {
+  const home = tmp()
+  const dir = path.join(home, 'm')
+  const lock = K.takePass(home, dir)
+  assert.ok(lock)
+  const mine = fs.readdirSync(lock.path)
+  assert.deepEqual(mine, ['0'])
+  // Another host's number above ours, its body written, then the host gone before it listed the folder again.
+  const dead = path.join(lock.path, '1')
+  fs.writeFileSync(dead, JSON.stringify({ id: 'feedfacefeedface', pid: 2 ** 22 + 7, at: Date.now(), what: 'pass' }))
+  // While that number is fresh it is a holder: ours is not, and touch says so.
+  assert.equal(K.touchPass(lock), false)
+  // Once it is stale, ours is the highest live number: the pass still runs, and its heartbeat goes on.
+  const old = new Date(Date.now() - K.PASS_STALE_MS - 1000)
+  fs.utimesSync(dead, old, old)
+  assert.equal(K.passRunning(home, dir), true)
+  assert.equal(K.touchPass(lock), true)
+  // A third host is refused while the heartbeat runs.
+  assert.equal(K.takePass(home, dir), null)
+  // Ours stale too (the Mac slept through the heartbeat): nobody live above, so the next touch takes it up again.
+  fs.utimesSync(path.join(lock.path, '0'), old, old)
+  assert.equal(K.passRunning(home, dir), false)
+  assert.equal(K.touchPass(lock), true)
+  assert.equal(K.passRunning(home, dir), true)
+  K.releasePass(lock)
+})
