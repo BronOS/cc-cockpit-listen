@@ -55,6 +55,14 @@ function fakeData(o = {}) {
       if (o.throwConfirm) throw new Error('EIO: the names file could not be read')
       const l = st.labels.find((x) => x.label === op.label)
       if (o.full) return (l.name = op.name), ok({ sample: false, full: true, modelChanged: false })
+      // Recognise voices on: the same name again writes the sample again (a new voices.json, a new rev); revBefore is
+      // the rev under the op's locks before it ran (another window's write in between makes it differ).
+      if (o.rewrite) {
+        const revBefore = o.otherWrite ? 'another window' : String(rev)
+        l.name = op.name
+        l.source = 'confirmed'
+        return ok({ sample: true, modelChanged: false, revBefore })
+      }
       // The same name again changes nothing: the files' rev stays.
       if (l.name === op.name) return { ok: true, rev: String(rev), sample: false, modelChanged: false }
       l.name = op.name
@@ -102,7 +110,7 @@ function fakeData(o = {}) {
   }
   const AN = { read: () => o.analysis || null }
   const M = { readDraft: () => (o.draft ? { lines: [{ i: 0, start: 0, end: 4, speaker: 'Me', text: 'Hello.' }] } : null) }
-  return { calls, mods: () => ({ N, A: Aud, AN, M }), N, audio }
+  return { calls, mods: () => ({ N, A: Aud, AN, M }), N, audio, o }
 }
 
 function setup(o = {}) {
@@ -689,4 +697,27 @@ test('window: a reload keeps the voices file; a closing window reads nothing mor
   ov.button('prepare', OWNER)
   assert.deepEqual(seen, ['/m/voices.json'], 'nothing read after the close')
   assert.equal(started, 0)
+})
+
+test('window: the same name confirmed again keeps the first Undo, unless something was written in between or the name differs', async () => {
+  const s = setup({ rewrite: true })
+  const ov = await opened(s)
+  const name = (req, n) => (ov.send({ type: 'listen.name', req, pass: PASS, scope: 'label', label: 'Speaker 2', name: n }, OWNER), lastDone(ov, 'c1'))
+  const d1 = name(1, 'Lena')
+  assert.ok(d1.undo)
+  const d2 = name(2, 'Lena')
+  assert.deepEqual(d2.undo, d1.undo, 'the voice sample written again is not a new change')
+  s.data.calls.length = 0
+  ov.send({ type: 'listen.undo', req: 3, op: d1.undo.op }, OWNER)
+  assert.equal(lastDone(ov, 'c1').ok, true, lastDone(ov, 'c1').text)
+  // Again, but another window wrote in between: the Undo from before would wipe that write.
+  const d4 = name(4, 'Lena')
+  s.data.o.otherWrite = true
+  const d5 = name(5, 'Lena')
+  assert.notEqual(d5.undo && d5.undo.op, d4.undo.op)
+  s.data.o.otherWrite = false
+  // Another name is a change of its own.
+  const d6 = name(6, 'Lena')
+  const d7 = name(7, 'Maxim')
+  assert.notEqual(d7.undo.op, d6.undo && d6.undo.op)
 })
