@@ -628,3 +628,21 @@ test('ui: no page file writes markup', () => {
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser/.test(src), f)
   }
 })
+
+test('ui: in the search, Enter goes to the next hit, Shift+Enter to the one before, and the clear button empties it', async () => {
+  const { P, D } = await page()
+  P.q.value = 'e'
+  P.q.dispatch('input')
+  const n = P.cnt.textContent.split(' of ')[1]
+  assert.equal(P.cnt.textContent, '1 of ' + n)
+  P.q.dispatch('keydown', { key: 'Enter' })
+  assert.equal(P.cnt.textContent, '2 of ' + n)
+  assert.ok(Number(n) > 3, 'enough hits that a wrong direction shows')
+  P.q.dispatch('keydown', { key: 'Enter', shiftKey: true })
+  assert.equal(P.cnt.textContent, '1 of ' + n)
+  P.q.dispatch('keydown', { key: 'Enter', shiftKey: true })
+  assert.equal(P.cnt.textContent, n + ' of ' + n, 'Shift+Enter from the first wraps to the last')
+  D.byTag(P.root, 'button').find((b) => b.getAttribute('aria-label') === 'Clear the search').click()
+  assert.equal(P.q.value, '')
+  assert.equal(P.cnt.textContent, '')
+})
