@@ -222,3 +222,54 @@ test('rows: naming one speaker on a 2,700-row meeting leaves the other speakers\
   const rebuilt = lines.filter((l) => l.label !== 'Speaker 2' && P.rows.rowOf(l.i) !== before[l.i]).length
   assert.equal(rebuilt, 0, rebuilt + ' rows of other speakers were rebuilt for one name')
 }, 20000)
+
+// ---------- the player's parts fit one message at every rate the player takes ----------
+
+// The app's longest overlay message, as JSON text (cc-cockpit's MAX_OVERLAY_MESSAGE_LENGTH: 1 MiB less 8 KiB for the
+// envelope). A post over it throws in the host, and the window shows "Stopped · Try again" for good: in the real window
+// a 48 kHz meeting never played (every part refused, the log "message of 1280086 chars exceeds 1040384").
+const OVERLAY_MESSAGE_MAX = 1024 * 1024 - 8 * 1024
+const A = require('../lib/audio.js')
+function toneWav(file, rate, seconds) {
+  const n = rate * seconds
+  const b = Buffer.alloc(44 + n * 2)
+  b.write('RIFF', 0)
+  b.writeUInt32LE(36 + n * 2, 4)
+  b.write('WAVE', 8)
+  b.write('fmt ', 12)
+  b.writeUInt32LE(16, 16)
+  b.writeUInt16LE(1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(rate, 24)
+  b.writeUInt32LE(rate * 2, 28)
+  b.writeUInt16LE(2, 32)
+  b.writeUInt16LE(16, 34)
+  b.write('data', 36)
+  b.writeUInt32LE(n * 2, 40)
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(8000 * Math.sin((2 * Math.PI * 220 * i) / rate)), 44 + i * 2)
+  fs.writeFileSync(file, b)
+}
+
+test('player: a part of a 48 kHz recording fits in one overlay message', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-rate-'))
+  try {
+    for (const rate of [16000, 48000]) {
+      const dir = path.join(home, String(rate))
+      fs.mkdirSync(dir)
+      toneWav(path.join(dir, 'me.wav'), rate, 25)
+      toneWav(path.join(dir, 'them.wav'), rate, 25)
+      const inf = A.info(dir)
+      // Positive control: the player takes the recording (else a refusal would pass this test).
+      assert.equal(inf.ok, true, rate + ' Hz is taken')
+      assert.equal(inf.rate, rate)
+      for (let k = 0; k < inf.parts; k++) {
+        const p = A.part(dir, k, inf.gain)
+        assert.equal(p.ok, true)
+        const len = JSON.stringify({ type: 'listen.part', ...p }).length
+        assert.ok(len <= OVERLAY_MESSAGE_MAX, rate + ' Hz part ' + k + ' is ' + len + ' characters, over ' + OVERLAY_MESSAGE_MAX)
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 20000)
