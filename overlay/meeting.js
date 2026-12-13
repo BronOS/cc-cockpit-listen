@@ -43,8 +43,10 @@
   }
 
   /** The search count line. */
-  function countText(query, count, at) {
+  function countText(query, count, at, hidden) {
     if (!String(query || '').trim()) return ''
+    // Every hit is under other speakers: the speaker filter hides them, the query is fine.
+    if (!count && hidden > 0) return hidden + (hidden === 1 ? ' hit' : ' hits') + ' hidden by the filter'
     if (!count) return 'No line has all of: ' + String(query).trim()
     return (at >= 0 ? at + 1 : 0) + ' of ' + count
   }
@@ -245,6 +247,7 @@
       doc,
       // The transcript the session sends with now (its state, which may be ahead of what the page drew).
       pass: () => sessionPass(),
+      view: () => view(),
       on: {
         name: (x) => session.name(x),
         fix: (x) => session.fix(x),
@@ -497,7 +500,7 @@
     /** "2 of 5": the hits the speaker filter shows, and the one the person is on among them. */
     function drawCount() {
       const shown = hitList.filter(visible)
-      cnt.textContent = countText(q.value, shown.length, hitList[hitAt] ? shown.indexOf(hitList[hitAt]) : -1)
+      cnt.textContent = countText(q.value, shown.length, hitList[hitAt] ? shown.indexOf(hitList[hitAt]) : -1, hitList.length - shown.length)
     }
     function showHit() {
       const h = hitList[hitAt]
@@ -555,7 +558,8 @@
       spk.value = v
       rows.setFilter(v || null)
       // The count and the hit the person is on follow what shows.
-      if (hitList.length && hitList[hitAt] && !visible(hitList[hitAt])) hitAt = firstVisible(hitAt, 1)
+      // When no hit showed (hitAt -1), clearing the filter finds the first one again instead of "0 of 2".
+      if (hitList.length && !(hitList[hitAt] && visible(hitList[hitAt]))) hitAt = firstVisible(Math.max(hitAt, 0), 1)
       if (hitList.length) rows.markHits(hits.lines, hitList[hitAt] && hitList[hitAt].topic === undefined ? hitList[hitAt].i : -1)
       drawCount()
     }
