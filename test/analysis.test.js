@@ -572,3 +572,20 @@ test('analysis: summary.md carries no e-mail autolink', { timeout: 5000 }, async
   assert.doesNotMatch(md, /[^\\]@/)
   assert.match(md, /sam\.lee\\@example\.invalid/)
 })
+
+test('analysis: names: only apostrophes join a word, other punctuation splits it; one letter holds unless it is an initial', { timeout: 5000 }, () => {
+  // Split on a dash, a hyphen, full-width punctuation.
+  assert.equal(AN.nameInLine('Lena', 'Well—Lena, go on'), true)
+  assert.equal(AN.nameInLine('Jean-Luc', 'Luc, your turn'), true)
+  assert.equal(AN.nameInLine('Jean-Luc', 'Jean-Luc, go ahead'), true)
+  assert.equal(AN.nameInLine('李伟', '好的，李伟。'), true)
+  // An apostrophe, straight or curly, joins: O'Brien stays one word.
+  assert.equal(AN.nameInLine("O'Brien", 'Thanks O’Brien.'), true)
+  assert.equal(AN.nameInLine('O’Brien', "Thanks O'Brien."), true)
+  assert.equal(AN.nameInLine("O'Brien", 'Oh, Brian is late'), false)
+  assert.equal(AN.nameInLine("O'Brien", 'O Brien'), false)
+  // One letter: an alphabet's initial never holds alone; a one-character Han name does.
+  assert.equal(AN.nameInLine('伟', '伟，你好'), true)
+  assert.equal(AN.nameInLine('J.', 'Just checking in'), false)
+  assert.equal(AN.nameInLine('Л.', 'Лена здесь'), false)
+})
