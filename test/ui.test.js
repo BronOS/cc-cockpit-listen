@@ -194,3 +194,88 @@ test('ui: a delta that keeps the words redraws its rows in place', async () => {
   assert.equal(wordsNode(rows.rowOf(0)), before, 'other rows untouched')
   assert.equal(rows.patch([{ ...ROWS[2], words: 'changed' }]), false, 'changed words ask for a full redraw')
 })
+
+// ---------- the Summary card ----------
+
+const S = require('../overlay/summary.js')
+const ANALYSIS = {
+  pass: 'p1',
+  summary: 'Weekly status. The landlord sent a new quote.',
+  decisions: [{ t: 188, line: 3, text: 'Sign by the 18th with the cabling out.' }],
+  actions: [
+    { t: 141, line: 3, text: 'Forward the quote', who: { label: 'Speaker 4' }, due: 'today' },
+    { t: 131, line: 2, text: 'Check the line items', who: { text: 'the landlord' } },
+  ],
+  extra: [{ title: 'Risks', markdown: '- The 18th is tight\n- ![chart](http://e.com/x.png) see [site](http://e.com)\n\n<img src=x onerror=alert(1)><a href="http://e.com">x</a>' }],
+  dropped: 2,
+}
+
+async function card(state, extra = {}) {
+  const { FakeDocument, fakePanel } = await dom()
+  const doc = new FakeDocument()
+  const root = doc.createElement('div')
+  doc.body.appendChild(root)
+  const calls = []
+  const c = S.create({ doc, kit, root, nameOfLabel: (l) => (l === 'Speaker 4' ? 'Tomas' : l), on: { seek: (t) => calls.push(['seek', t]), prepare: () => calls.push(['prepare']), cancel: () => calls.push(['cancel']), note: (q, a) => calls.push(['note', q, a]) }, ...extra })
+  c.render(state)
+  return { doc, root, c, calls, fakePanel }
+}
+
+test('ui: card states: none, running, failed, done and a stale analysis drawn muted with Prepare again', async () => {
+  const { labelOf, byTag } = await dom()
+  const buttons = (root) => byTag(root, 'button').map(labelOf)
+  assert.deepEqual(S.cardState('draft', null, null), { top: null, card: null })
+  let x = await card({ kind: 'transcript', prep: { state: 'none', model: 'sonnet', effort: 'medium', chars: 6123 }, analysis: null })
+  assert.match(x.root.textContent, /about 6,000 characters\) to Claude: Sonnet · medium/)
+  assert.deepEqual(buttons(x.root), ['Prepare with Claude'])
+  byTag(x.root, 'button')[0].click()
+  assert.deepEqual(x.calls, [['prepare']])
+  x = await card({ kind: 'transcript', prep: { state: 'running' }, analysis: null })
+  assert.deepEqual(buttons(x.root), ['Cancel'])
+  x = await card({ kind: 'transcript', prep: { state: 'failed', message: 'the answer was not JSON' }, analysis: null })
+  assert.match(x.root.textContent, /failed: the answer was not JSON/)
+  assert.deepEqual(buttons(x.root), ['Try again'])
+  x = await card({ kind: 'transcript', prep: { state: 'done' }, analysis: { analysis: ANALYSIS, stale: false } })
+  const det = byTag(x.root, 'details')[0]
+  assert.ok(det.hasAttribute('open'), 'the card starts open')
+  assert.match(x.root.textContent, /2 action items · 1 decision/)
+  assert.match(x.root.textContent, /Tomas: Forward the quote, today/, 'who by label, drawn with the current name')
+  assert.match(x.root.textContent, /the landlord: Check the line items/)
+  assert.match(x.root.textContent, /2 items left out/)
+  assert.ok(!/earlier transcript/.test(x.root.textContent))
+  // The fold is the person's: kept across a redraw.
+  det.removeAttribute('open')
+  det.dispatch('toggle')
+  x.c.render({ kind: 'transcript', prep: { state: 'done' }, analysis: { analysis: ANALYSIS, stale: false } })
+  assert.equal(byTag(x.root, 'details')[0].hasAttribute('open'), false)
+  x = await card({ kind: 'transcript', prep: { state: 'done' }, analysis: { analysis: ANALYSIS, stale: true } })
+  assert.match(byTag(x.root, 'details')[0].getAttribute('class'), /stale/)
+  assert.match(x.root.textContent, /From an earlier transcript/)
+  assert.ok(buttons(x.root).includes('Prepare again'))
+  x = await card({ kind: 'draft', prep: null, analysis: null })
+  assert.equal(x.root.hidden, true, 'no pass on a draft-only meeting')
+})
+
+test('ui: an item goes there and plays; + Note quotes it with its time and shows Noted once noted', async () => {
+  const { labelOf, byTag } = await dom()
+  const st = { kind: 'transcript', prep: { state: 'done' }, analysis: { analysis: ANALYSIS, stale: false }, notes: [] }
+  const x = await card(st)
+  byTag(x.root, 'button').find((b) => labelOf(b) === '02:21').click()
+  assert.deepEqual(x.calls.at(-1), ['seek', 141])
+  byTag(x.root, 'button').filter((b) => labelOf(b) === '+ Note')[1].click()
+  assert.deepEqual(x.calls.at(-1), ['note', '02:21 Tomas: Forward the quote, today', { t: 141, lineFrom: 3, lineTo: 3 }])
+  x.c.render({ ...st, notes: [{ quote: '02:21 Tomas: Forward the quote, today' }] })
+  assert.equal(byTag(x.root, 'button').filter((b) => labelOf(b) === '+ Note').length, 2)
+  assert.match(x.root.textContent, /Noted ✓/)
+})
+
+test("ui: the extra sections are Markdown with no HTML, no pictures and no live links", async () => {
+  const { all } = await dom()
+  const x = await card({ kind: 'transcript', prep: { state: 'done' }, analysis: { analysis: ANALYSIS, stale: false } })
+  const tags = new Set([...all(x.root)].map((e) => e.nodeName))
+  assert.ok(!tags.has('IMG') && !tags.has('A') && !tags.has('SCRIPT'), [...tags].join(' '))
+  assert.match(x.root.textContent, /The 18th is tight/)
+  assert.match(x.root.textContent, /chart/, 'a picture is its alt text')
+  assert.match(x.root.textContent, /<img src=x onerror=alert\(1\)>/, 'raw HTML is shown as text')
+  assert.deepEqual(x.doc.markupWrites, [])
+})
