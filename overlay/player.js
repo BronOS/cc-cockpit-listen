@@ -33,7 +33,8 @@
 //   const p = ListenPlayer.create({ session })
 //   p.play(at?), p.pause(), p.toggle(), p.seek(t), p.playLine(i), p.playClip(i), p.position(), p.dispose()
 //   p.state()  { play: 'none' | 'paused' | 'loading' | 'playing' | 'stopped', clip, message?, underruns }
-//   p.on('state' | 'position' | 'error', fn) -> off     position: { t, line }   error: { reason, message }
+//   p.on('state' | 'position' | 'error' | 'length', fn) -> off     position: { t, line }   error: { reason, message }
+//   p.length()   the recording's length; 'length' { seconds } each time a part shows it longer (the scrubber's end)
 //
 // Wrapped in a function: the page loads its scripts as classic scripts in one global scope, where two top-level
 // `const api` (lib/fold.js has one too) would throw the second script out.
@@ -71,7 +72,7 @@
     const session = opts.session
     const AC = opts.AudioContext || globalThis.AudioContext || globalThis.webkitAudioContext
     const timers = opts.timers || defaultTimers()
-    const fns = { state: new Set(), position: new Set(), error: new Set() }
+    const fns = { state: new Set(), position: new Set(), error: new Set(), length: new Set() }
     const emit = (event, x) => {
       for (const fn of [...fns[event]]) {
         try {
@@ -214,10 +215,16 @@
     /** The last part there is to ask: the opened count, or past it while parts say they are not the last. */
     function maxIndex(a) {
       if (lastIndex !== null) return lastIndex
-      return Math.max(partCount(a) - 1, notLast + 1)
+      // A live recording may have grown past every part seen: the part at its known end is always worth one ask.
+      return Math.max(partCount(a) - 1, notLast + 1, live() ? Math.floor(endT(a) / PART) : -1)
     }
     /** Where the recording ends, as far as the player knows. */
     const endT = (a) => Math.max(a.seconds, knownEnd)
+    /** A live draft: the meeting is still being recorded, so its end moves. */
+    const live = () => {
+      const m = session.state().meeting
+      return !!(m && m.kind === 'draft')
+    }
 
     /** One ask, if the guard and the budget allow; false when it has to wait. */
     function ask(index) {
@@ -272,9 +279,11 @@
       const resume = at === undefined || at === null
       let t = resume ? t0 : Number(at)
       if (!Number.isFinite(t) || t < 0) t = 0
-      // Play with no time given, at the end, starts again; a time given (a seek to the end) stays there and ends.
+      // Play with no time given, at the end, starts again; a time given (a seek to the end) stays there and ends. A live
+      // recording's end is where the next sound comes: Play there asks from the end (it plays what came since, or ends
+      // again at once), never from 0:00.
       const end = endT(a)
-      if (t >= end - 0.05) t = resume ? 0 : Math.max(0, end - 0.05)
+      if (t >= end - 0.05) t = resume ? (live() ? end : 0) : Math.max(0, end - 0.05)
       halt()
       t0 = t
       startIndex = Math.floor(t / PART)
@@ -299,7 +308,8 @@
     /** The last part ended: paused at the end. */
     function finish() {
       const a = audio()
-      t0 = lastEndT !== null ? lastEndT : a ? a.seconds : position()
+      // Where the sound ended; nothing scheduled in this play (it started at the end): where it started.
+      t0 = lastEndT !== null ? lastEndT : !a ? position() : entries.length ? endT(a) : t0
       halt()
       setState({ play: 'paused' })
       emitPosition()
@@ -317,7 +327,9 @@
       const last = m.last === true
       if (last) lastIndex = m.index
       else notLast = Math.max(notLast, m.index)
+      const length = endT(a)
       knownEnd = Math.max(knownEnd, m.index * PART + samples.length / m.rate)
+      if (endT(a) > length) emit('length', { seconds: endT(a) })
       pending.set(m.index, { samples, rate: m.rate, last })
       schedule()
       fill()
@@ -529,6 +541,11 @@
       },
       playClip,
       position,
+      /** The recording's length as far as the player knows: grows past audio.seconds with a recording being written. */
+      length: () => {
+        const a = audio()
+        return a ? endT(a) : 0
+      },
       state: () => st,
       on(event, fn) {
         if (!fns[event] || typeof fn !== 'function') throw new TypeError('listen player: no event ' + event)
