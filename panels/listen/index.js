@@ -100,7 +100,7 @@
 
   function buildReady(main) {
     main.appendChild(el('div', { class: 'top', id: 'top' }))
-    main.appendChild(el('div', { class: 'section' }, el('span', { class: 'grow', text: 'Live transcript' })))
+    main.appendChild(el('div', { class: 'section', id: 'liveHead' }, el('span', { class: 'grow', text: 'Live transcript' })))
     const lines = el('div', { id: 'lines', 'aria-live': 'off' })
     lines.addEventListener('scroll', () => (page.stick = L.atBottom(lines.scrollTop, lines.clientHeight, lines.scrollHeight)))
     main.appendChild(lines)
@@ -109,7 +109,7 @@
     page.stick = true
     main.appendChild(el('div', { id: 'transcribing', class: 'small', style: 'padding: 0 var(--cc-space-3)' }))
     main.appendChild(el('div', { class: 'section' }, el('span', { class: 'grow', text: 'Meetings' }), button('Refresh', () => post({ type: 'meetings' }), 'cc-ghost', 'Read the meetings folder again')))
-    const q = el('input', { type: 'search', id: 'gq', placeholder: 'Search all meetings', 'aria-label': 'Search all meetings', maxlength: '200' })
+    const q = el('input', { type: 'search', id: 'gq', placeholder: 'Search all meetings: a word, a name, a topic', 'aria-label': 'Search all meetings', maxlength: '200' })
     q.value = page.q
     q.addEventListener('input', () => search(q.value))
     main.appendChild(el('div', { class: 'gsearch' }, q))
@@ -191,6 +191,7 @@
     const le = $('lastError')
     if (le) le.replaceChildren(...(st.lastError ? [el('div', { class: 'cc-error-line', text: st.lastError })] : []))
     const tr = $('transcribing')
+    liveShown()
     tr.replaceChildren(...(st.transcribing || []).map((t) => el('div', {}, el('span', { class: 'cc-spinner', style: 'width:10px;height:10px;margin-right:6px' }), 'Transcribing ' + t.name + ': ' + t.step)))
     drawMeetings()
   }
@@ -211,6 +212,16 @@
     for (const l of add) box.appendChild(lineEl(l))
     while (box.childElementCount > MAX_LINES) box.firstElementChild.remove()
     if (page.stick) box.scrollTop = box.scrollHeight
+    liveShown()
+  }
+
+  // The live lines take room only while recording or when a recording left lines: the meetings get it otherwise.
+  function liveShown() {
+    const hide = !(page.st && page.st.rec) && !page.lines.length
+    for (const id of ['liveHead', 'lines']) {
+      const e = $(id)
+      if (e) e.hidden = hide
+    }
   }
 
 

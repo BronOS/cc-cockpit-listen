@@ -41,7 +41,8 @@
       .chip { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 8px; background: var(--cc-surface-3); color: var(--cc-fg-muted); }
       .chip.ok { color: var(--cc-status-waiting); }
       .chip.err { color: var(--cc-status-ended); }
-      .sent { font-size: var(--cc-text-s); color: var(--cc-fg-subtle); }
+      .sent { font-size: var(--cc-text-s); color: var(--cc-status-waiting); }
+      #lines[hidden], #liveHead[hidden] { display: none; }
       .hitrow { display: grid; grid-template-columns: 44px 70px 1fr; gap: 6px; padding: 3px var(--cc-space-3) 3px 20px; font-size: 12px; cursor: pointer; }
       .hitrow:hover, .hitrow:focus-visible { background: var(--cc-surface-2); }
       .hitrow .tm { color: var(--cc-accent); font-variant-numeric: tabular-nums; }
