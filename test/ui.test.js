@@ -385,3 +385,47 @@ test("ui: a question mark only where the host doubts a line's voice", () => {
   assert.match(src, /r\.doubt \?/)
   for (const f of ['rows.js', 'box.js', 'summary.js']) assert.ok(!/doubts/.test(fs.readFileSync(path.join(ROOT, 'overlay', f), 'utf8')), f)
 })
+
+// ---------- the rail ----------
+
+const RL = require('../overlay/rail.js')
+const lineAtT = (lines, t) => {
+  let k = -1
+  lines.forEach((l, j) => {
+    if (l.start <= t) k = j
+  })
+  return k
+}
+
+test('ui: suggestions read "Lena?" until confirmed, and a rejected pair is gone', async () => {
+  assert.equal(B.shownName(VIEW, 'Speaker 2'), 'Lena?')
+  assert.equal(B.shownName(VIEW, 'Speaker 3'), 'Ruth')
+  assert.deepEqual(RL.openSuggestions(VIEW).map((s) => s.name), ['Lena'])
+  assert.deepEqual(RL.openSuggestions({ ...VIEW, rejected: [{ label: 'Speaker 2', name: 'lena' }] }), [])
+  const named = { ...VIEW, labels: VIEW.labels.map((l) => (l.label === 'Speaker 2' ? { ...l, name: 'Lena', source: 'confirmed' } : l)) }
+  assert.deepEqual(RL.openSuggestions(named), [])
+  const { FakeDocument, button } = await dom()
+  const doc = new FakeDocument()
+  const c = doc.createElement('div')
+  const calls = []
+  RL.create({ doc, shownName: (l) => B.shownName(VIEW, l), on: { confirm: (s) => calls.push(['confirm', s.label, s.name]), reject: (s) => calls.push(['reject', s.label, s.name]), clue: (i) => calls.push(['clue', i]) } }).render(c, { view: VIEW, audio: true, topics: [] })
+  assert.match(c.textContent, /Speaker 2 → Lena\?/)
+  assert.match(c.textContent, /“Lena, anything\?”/)
+  assert.match(c.textContent, /Lena\?/, 'the speakers list shows the suggestion as a question too')
+  button(c, 'Confirm').click()
+  button(c, 'Not Lena').click()
+  assert.deepEqual(calls, [['confirm', 'Speaker 2', 'Lena'], ['reject', 'Speaker 2', 'Lena']])
+})
+
+test('ui: topics sit on their line; from an earlier transcript they sit by time, muted', () => {
+  const lines = VIEW.lines
+  const read = { analysis: { topics: [{ t: 0, line: 0, title: 'Status' }, { t: 27, line: 2, title: 'Replies' }] }, stale: false }
+  assert.deepEqual(RL.placeTopics(read, lines, lineAtT).map((t) => [t.before, t.muted]), [[0, false], [2, false]])
+  assert.deepEqual(RL.placeTopics({ ...read, stale: true }, lines, lineAtT).map((t) => [t.before, t.muted]), [[0, true], [3, true]])
+  assert.equal(RL.currentTopic(RL.placeTopics(read, lines, lineAtT), 30), 1)
+})
+
+test("ui: talk time leaves out the call's echo", () => {
+  const v = { labels: [{ label: 'Me' }, { label: 'Speaker 1' }], lines: [{ label: 'Me', start: 0, end: 10 }, { label: 'Me', start: 10, end: 14, echo: { as: 'Speaker 1' } }, { label: 'Speaker 1', start: 14, end: 20, fix: null }] }
+  assert.deepEqual(RL.talkTimes(v), [{ label: 'Me', seconds: 10 }, { label: 'Speaker 1', seconds: 6 }])
+})
