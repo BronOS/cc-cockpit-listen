@@ -220,10 +220,13 @@
     }
     /** Where the recording ends, as far as the player knows. */
     const endT = (a) => Math.max(a.seconds, knownEnd)
-    /** A live draft: the meeting is still being recorded, so its end moves. */
+    /**
+     * A live draft: the meeting is still being recorded, so its end moves. Only while the state says busy: a draft
+     * whose recording stopped (not yet transcribed) has a fixed end, and Play there starts again from 0:00.
+     */
     const live = () => {
-      const m = session.state().meeting
-      return !!(m && m.kind === 'draft')
+      const s = session.state()
+      return !!(s.meeting && s.meeting.kind === 'draft' && s.busy)
     }
 
     /** One ask, if the guard and the budget allow; false when it has to wait. */
