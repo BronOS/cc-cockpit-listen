@@ -204,7 +204,7 @@
 
   function addLines(m) {
     if (m.reset) page.lines = []
-    const add = Array.isArray(m.lines) ? m.lines : []
+    const add = L.liveLines(m.lines)
     page.lines = page.lines.concat(add).slice(-MAX_LINES)
     const box = $('lines')
     if (!box || page.mode !== 'ready') return
