@@ -42,10 +42,10 @@
     return null
   }
 
-  /** The search count line. */
   /** The naming actions: their answers carry an Undo when they changed something. */
   const NAMING_KINDS = ['name', 'forget', 'fix', 'tick', 'reject']
 
+  /** The search count line. */
   function countText(query, count, at, hidden) {
     if (!String(query || '').trim()) return ''
     // Every hit is under other speakers: the speaker filter hides them, the query is fine.
