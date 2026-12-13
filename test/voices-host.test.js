@@ -14,7 +14,7 @@ const { createListen } = require('../host')
 const R = require('../lib/recorder')
 const { takeLock, releaseLock } = require('../lib/files')
 const N = require('../lib/naming')
-const { tmp, cleanup, settle, fakeCtx, fakeInstall, fakeProcesses, writeState, pendingData } = require('./helpers/fake')
+const { tmp, cleanup, settle, fakeCtx, fakeInstall, fakeProcesses, writeState } = require('./helpers/fake')
 const { voices, writeMeeting } = require('./helpers/voices')
 
 const MAC = { platform: 'darwin', arch: 'arm64', release: '24.1.0' }
@@ -51,7 +51,7 @@ function setup(o = {}) {
   const meetings = path.join(tmp(), 'Meetings')
   fakeInstall(home)
   const f = fakeCtx({ appDataDir: home, projectDir: tmp(), settings: { meetingsFolder: meetings, recogniseVoices: o.recognise !== false }, processes: o.processes })
-  const h = createListen(f.ctx, { env: MAC, tickMs: 1e9, ...pendingData() })
+  const h = createListen(f.ctx, { env: MAC, tickMs: 1e9 })
   hosts.push(h)
   const dir = path.join(meetings, A)
   meetingA(dir)
@@ -395,6 +395,10 @@ test('Me by voice through the host: a voice-hidden line is shown with whose voic
   assert.doesNotMatch(md, /Left out/)
   v = f.view()
   assert.deepEqual([v.lines[2].fix, v.lines[2].echo.as], ['me', 'Speaker 1'])
+  // Me is in every re-assign menu: another speaker's line moves to Me too.
+  assert.equal((await f.fix({ index: 1, text: 'Lena, anything from you?', to: 'me' })).text, 'Moved to Me.')
+  assert.equal(f.view().lines[1].fix, 'me')
+  await f.fix({ index: 1, text: 'Lena, anything from you?', to: null })
   await f.fix({ index: 2, text: 'Lena anything from you', to: null })
   assert.doesNotMatch(f.read('transcript.md'), /Lena anything from you/)
 })

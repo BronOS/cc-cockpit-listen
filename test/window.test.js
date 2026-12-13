@@ -51,7 +51,7 @@ function fakeData(o = {}) {
     confirm: (dir, op) => guard('confirm', dir, op) || ((st.labels.find((l) => l.label === op.label).name = op.name), ok({ sample: false, modelChanged: false })),
     forget: (dir, op) => guard('forget', dir, op) || ((st.labels.find((l) => l.label === op.label).name = null), ok()),
     fixLine: (dir, op) => guard('fixLine', dir, op) || ((st.lines[op.index].fix = op.to === null ? null : 'moved'), ok({ line: op.index, tookBack: false })),
-    tick: (dir, op) => guard('tick', dir, op) || ok({ count: 1, sounds: o.sounds }),
+    tick: (dir, op) => guard('tick', dir, op) || (o.tickRefused ? { ok: false, reason: 'limit', message: 'Three clips per person at most: untick one first.' } : ok({ count: 1, warn: o.warn })),
     reject: (dir, op) => guard('reject', dir, op) || (st.rejected.push({ label: op.label, name: op.name }), ok()),
     snapshot: () => ({ st: structuredClone(st), rev: String(rev) }),
     restore: (dir, snap, op) => {
@@ -303,11 +303,19 @@ test('window: a naming op is answered with the host\'s text and Undo, and every 
 })
 
 test('window: a tick warns "sounds like" and has no Undo', async () => {
-  const s = setup({ sounds: { name: 'Ruth', score: 0.62 } })
+  const s = setup({ warn: { name: 'Ruth', score: 0.62 } })
   const ov = await opened(s)
   ov.send({ type: 'listen.tick', req: 1, pass: PASS, index: 1, on: true }, OWNER)
   const d = lastDone(ov, 'c1')
   assert.deepEqual([d.ok, d.warn, d.undo], [true, { name: 'Ruth', score: 0.62 }, undefined])
+})
+
+test('window: a refusal from the naming files keeps its own reason and words', async () => {
+  const s = setup({ tickRefused: true })
+  const ov = await opened(s)
+  ov.send({ type: 'listen.tick', req: 1, pass: PASS, index: 1, on: true }, OWNER)
+  const d = lastDone(ov, 'c1')
+  assert.deepEqual([d.ok, d.reason, d.text], [false, 'limit', 'Three clips per person at most: untick one first.'])
 })
 
 test('window: stale undo', async () => {
