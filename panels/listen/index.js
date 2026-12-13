@@ -284,23 +284,30 @@
 
   // Transcribe again asks first, in place like Move to Trash: it changes the lines, and a note that no longer
   // matches keeps only its time and its quote. The list does not say how many notes a meeting has, so it always asks.
+  const RETRANSCRIBE_WARNING = 'Its lines change: a note that no longer matches keeps only its time and its quote.'
   function retranscribeButton(m) {
     let armed = null
+    let warn = null
+    const disarm = () => {
+      armed = null
+      if (warn) warn.remove()
+      warn = null
+      b.textContent = L.ACTION_LABELS.retranscribe
+      b.className = 'cc-ghost'
+    }
     const b = button(L.ACTION_LABELS.retranscribe, () => {
       if (armed) {
         clearTimeout(armed)
-        armed = null
+        disarm()
         b.disabled = true
         return act('retranscribe', m)
       }
       b.textContent = 'Confirm: Transcribe again'
       b.className = 'cc-primary'
-      armed = setTimeout(() => {
-        armed = null
-        b.textContent = L.ACTION_LABELS.retranscribe
-        b.className = 'cc-ghost'
-      }, 4000)
-    }, 'cc-ghost', 'Transcribe this meeting again: its lines change, and a note that no longer matches keeps its time and its quote')
+      warn = el('span', { class: 'small arm-warning', role: 'status', text: RETRANSCRIBE_WARNING })
+      if (b.parentNode) b.parentNode.appendChild(warn)
+      armed = setTimeout(disarm, 6000)
+    }, 'cc-ghost', 'Transcribe this meeting again: ' + RETRANSCRIBE_WARNING)
     return b
   }
 
