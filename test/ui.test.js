@@ -794,6 +794,20 @@ test('ui: a line the voice check left out shows its label, in the row, the filte
   assert.match(P.rows.rendered.selection().quote, /^01:00 Speaker 3: One$/, 'a note quote names it by its label')
 })
 
+test('ui: the search matches a left line by its label, not the name the transcript still holds for it', async () => {
+  const v = clone(VIEW)
+  // The voice check left the line out, but its speaker field still holds the recognised name.
+  v.lines.push({ i: 5, start: 60, end: 66, label: 'Speaker 3', speaker: 'Ruth', text: 'One more thing on invoices.', fix: null, doubt: { why: 'left' } })
+  const { P } = await page({ view: v })
+  assert.equal(P.rows.rowOf(5).childNodes[1].textContent, 'Speaker 3')
+  P.q.value = 'speaker invoices'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, '1 of 1', 'found by the label its row shows')
+  P.q.value = 'ruth more thing'
+  P.q.dispatch('input')
+  assert.match(P.cnt.textContent, /^No line has all of/, 'not by the name its row does not show')
+})
+
 test("ui: the name on a moved line opens its current speaker's box; This line was… lists from there", async () => {
   const v = clone(VIEW)
   v.lines[3] = { ...v.lines[3], speaker: 'Ruth', fix: 'moved' }

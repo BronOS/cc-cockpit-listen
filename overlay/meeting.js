@@ -446,10 +446,13 @@
     // ---------- search and filter ----------
     function runSearch(jump) {
       const query = String(q.value || '')
-      // Each line with the name its row shows (a moved or left line is not its label's person), so no names map.
-      const shown = rows.rows().map((r) => ({ i: r.i, text: r.words, label: r.label, speaker: r.who.replace(/\?$/, '') }))
+      // Each line is matched by exactly the name its row shows (a moved line shows its new person, a left line its
+      // label), never by line.speaker, which can hold the recognised name of a line the voice check left out.
+      const drawn = rows.rows()
+      const whoOf = new Map(drawn.map((r) => [r.i, r.who]))
+      const shown = drawn.map((r) => ({ i: r.i, text: r.words, label: r.label }))
       const keepAt = hitList[hitAt]
-      hits = query.trim() ? logic.searchHits(shown, null, topics.map((t) => ({ title: t.title, t: t.t })), query) : { lines: [], topics: [], count: 0 }
+      hits = query.trim() ? logic.searchHits(shown, (l) => whoOf.get(l.i) || '', topics.map((t) => ({ title: t.title, t: t.t })), query) : { lines: [], topics: [], count: 0 }
       const byI = new Map(lines().map((l) => [l.i, l]))
       hitList = hits.lines.map((h) => ({ i: h.i, t: (byI.get(h.i) || {}).start || 0 })).concat(hits.topics.map((k) => ({ topic: k, i: topics[k] ? topics[k].before : -1, t: topics[k] ? topics[k].t : 0 })))
       hitList.sort((a, b) => a.t - b.t)
