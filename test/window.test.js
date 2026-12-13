@@ -54,6 +54,7 @@ function fakeData(o = {}) {
       if (no) return no
       if (o.throwConfirm) throw new Error('EIO: the names file could not be read')
       const l = st.labels.find((x) => x.label === op.label)
+      if (o.full) return (l.name = op.name), ok({ sample: false, full: true, modelChanged: false })
       // The same name again changes nothing: the files' rev stays.
       if (l.name === op.name) return { ok: true, rev: String(rev), sample: false, modelChanged: false }
       l.name = op.name
@@ -639,4 +640,31 @@ test('window: a settings change reaches the open windows (the pass settings, Rec
   s.win.settingsChanged()
   const st = stateOf(ov, 'c1')
   assert.deepEqual([st.prep.model, st.view.recognise], ['opus', false])
+})
+
+test('window: a name kept without a new voice sample says so', async () => {
+  const s = setup({ full: true })
+  const ov = await opened(s)
+  ov.send({ type: 'listen.name', req: 1, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  const d = lastDone(ov, 'c1')
+  assert.equal(d.ok, true)
+  assert.match(d.text, /^Speaker 2 is Lena\. /)
+  assert.match(d.text, /not kept/)
+  assert.match(d.text, /30/)
+})
+
+test('window: a window keeps the voices file it opened with; a closing window takes no more actions', async () => {
+  const s = setup()
+  const ov = await opened(s)
+  s.live.voicesFile = '/elsewhere/voices.json' // a new meetings folder, its message still on the way
+  ov.send({ type: 'listen.name', req: 1, pass: PASS, scope: 'label', label: 'Speaker 2', name: 'Lena' }, OWNER)
+  assert.equal(s.data.calls.filter(([n]) => n === 'confirm').pop()[2].voicesFile, '/m/voices.json')
+  const n = s.data.calls.length
+  // The app ends the overlay a moment after close() (the copies are still connected meanwhile).
+  const close = ov.handle.close
+  ov.handle.close = () => setImmediate(close)
+  s.win.closeAll()
+  ov.send({ type: 'listen.forget', req: 2, pass: PASS, label: 'Speaker 2' }, OWNER)
+  assert.equal(s.data.calls.length, n, 'nothing ran')
+  assert.deepEqual([lastDone(ov, 'c1').req, lastDone(ov, 'c1').reason], [2, 'gone'])
 })
