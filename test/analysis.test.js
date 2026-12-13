@@ -202,6 +202,13 @@ test('analysis: input: past 600,000 characters the transcript is cut, with a not
   const stdin = processes.calls[0].stdin
   assert.ok(stdin.length < 620000)
   assert.match(stdin, /cut/i)
+  // A line past the cut was never shown: the answer may not point at it.
+  const last = Number(/cut before line #(\d+)/.exec(stdin)[1])
+  AN._resetFlagCache()
+  const { r } = await runWith(f, () => ({ out: envelope({ title: 'Long', summary: 'x', topics: [{ line: 0, title: 'Start' }, { line: last + 5, title: 'Never shown' }], decisions: [], actions: [], names: [], extra: [] }) }))
+  assert.equal(r.ok, true)
+  assert.deepEqual(r.analysis.topics.map((t) => t.title), ['Start'])
+  assert.equal(r.dropped, 1)
 })
 
 test('analysis: validate: caps, a bad item dropped and not the run, BAD_CHARS, every line a shown index, t from the line', { timeout: 5000 }, () => {

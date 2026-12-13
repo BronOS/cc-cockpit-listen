@@ -313,3 +313,27 @@ test('naming: busy while another window holds the meeting\'s edit lock', { timeo
   fs.writeFileSync(q, JSON.stringify({ id: 'other', pid: 999999, at: Date.now() }))
   assert.equal(N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' }).reason, 'busy')
 })
+
+test('naming: undo is stale after another window\'s tick too (a tick changes only voices.json)', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  const snap = N.snapshot(f.dir, f.voicesFile)
+  const a = N.tick(f.dir, { ...f.o(), index: 1, on: true })
+  const b = N.tick(f.dir, { ...f.o(), index: 3, on: true })
+  assert.notEqual(a.rev, b.rev, 'the second tick changed the meeting')
+  const r = N.restore(f.dir, snap, { ...f.o(), rev: a.rev })
+  assert.deepEqual([r.ok, r.stale, r.reason], [false, true, 'stale'])
+  assert.deepEqual(f.samplesOf('Ruth').map((s) => s.start).sort((x, y) => x - y), [3, 15], 'nothing undone')
+  // The latest op's own rev still undoes it.
+  const snap2 = N.snapshot(f.dir, f.voicesFile)
+  const c = N.tick(f.dir, { ...f.o(), index: 5, on: true })
+  assert.equal(N.restore(f.dir, snap2, { ...f.o(), rev: c.rev }).ok, true)
+  assert.deepEqual(f.samplesOf('Ruth').map((s) => s.start).sort((x, y) => x - y), [3, 15])
+})
+
+test('naming: unticking a clip that is not ticked answers the person\'s count', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  N.tick(f.dir, { ...f.o(), index: 1, on: true })
+  assert.deepEqual(pick(N.tick(f.dir, { ...f.o(), index: 3, on: false })), { ok: true, count: 1 })
+})
