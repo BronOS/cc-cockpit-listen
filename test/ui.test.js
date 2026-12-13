@@ -279,3 +279,109 @@ test("ui: the extra sections are Markdown with no HTML, no pictures and no live 
   assert.match(x.root.textContent, /<img src=x onerror=alert\(1\)>/, 'raw HTML is shown as text')
   assert.deepEqual(x.doc.markupWrites, [])
 })
+
+// ---------- the speaker box ----------
+
+const B = require('../overlay/box.js')
+const VIEW = {
+  pass: 'p1',
+  audio: true,
+  recognise: true,
+  measured: true,
+  known: ['Lena', 'Ruth', 'Tomas', 'Ann'],
+  labels: [
+    { label: 'Me', name: null, source: null },
+    { label: 'Speaker 1', name: 'Sam', source: 'confirmed' },
+    { label: 'Speaker 2', name: null, source: null },
+    { label: 'Speaker 3', name: 'Ruth', source: 'voice', match: 0.71 },
+  ],
+  suggested: [{ label: 'Speaker 2', name: 'Lena', quote: 'Lena, anything?', time: 9, line: 1 }],
+  lines: [
+    { i: 0, start: 0, end: 8, label: 'Speaker 1', speaker: 'Sam', text: "Okay, let's start.", fix: null },
+    { i: 1, start: 9, end: 13, label: 'Speaker 1', speaker: 'Sam', text: 'Lena, anything from you?', fix: null },
+    { i: 2, start: 14, end: 26, label: 'Speaker 2', speaker: 'Speaker 2', text: 'Not much, the notes are done.', fix: null },
+    { i: 3, start: 26, end: 29, label: 'Speaker 2', speaker: 'Speaker 2', text: 'Two replies already.', fix: null },
+    { i: 4, start: 40, end: 52, label: 'Speaker 3', speaker: 'Ruth', text: 'The invoices are through.', fix: null },
+  ],
+  clips: {
+    'Speaker 1': [{ i: 0, start: 0, end: 8, seconds: 8, measured: true, ticked: false }, { i: 1, start: 9, end: 13, seconds: 4, measured: true, ticked: false }],
+    'Speaker 2': [{ i: 2, start: 14, end: 26, seconds: 12, measured: true, ticked: false }, { i: 3, start: 26, end: 29, seconds: 3, measured: true, ticked: false }],
+    'Speaker 3': [{ i: 4, start: 40, end: 52, seconds: 12, measured: true, ticked: false }],
+  },
+}
+
+async function box() {
+  const { FakeDocument } = await dom()
+  const doc = new FakeDocument()
+  const calls = []
+  const rec = (k) => (x) => calls.push([k, x])
+  const b = B.create({ doc, on: { name: rec('name'), fix: rec('fix'), tick: rec('tick'), forget: rec('forget'), playClip: rec('playClip'), toast: rec('toast') } })
+  return { doc, b, calls }
+}
+
+test('ui: Use as sample only on clips of 5 s or more, for a named speaker, three at most', () => {
+  assert.equal(B.tickState(VIEW, 'Speaker 1', { start: 0, end: 5 }).can, true, '5.0 s counts')
+  const short = B.tickState(VIEW, 'Speaker 1', { start: 9, end: 13 })
+  assert.equal(short.can, false)
+  assert.equal(short.why, '4 s · too short')
+  assert.match(B.tickState(VIEW, 'Speaker 2', { start: 14, end: 26 }).why, /Name this speaker first/, 'a suggestion is not a name')
+  const full = { ...VIEW, clips: { 'Speaker 1': [1, 2, 3].map((i) => ({ i, start: 0, end: 9, ticked: true })) } }
+  assert.equal(B.tickState(full, 'Speaker 1', { start: 20, end: 30 }).can, false, 'a fourth waits')
+  assert.equal(B.tickState(full, 'Speaker 1', { start: 0, end: 9, ticked: true }).can, true, 'a ticked one can be unticked')
+  assert.equal(B.tickState({ ...VIEW, recognise: false }, 'Speaker 1', { start: 0, end: 9 }).show, false)
+  assert.equal(B.tickState({ ...VIEW, measured: false }, 'Speaker 1', { start: 0, end: 9 }).show, false)
+  assert.match(B.clipsHead({ ...VIEW, recognise: false }, 'Speaker 1'), /Voices are not kept/)
+  assert.match(B.clipsHead({ ...VIEW, measured: false }, 'Speaker 1'), /no voiceprints: Transcribe again/)
+  assert.match(B.clipsHead(VIEW, 'Speaker 1'), /0 of 3 picked \(none ticked: the whole speaker is used\)/)
+})
+
+test('ui: Me comes first in every re-assign menu, then the labels, the known names and New name', async () => {
+  const choices = B.reassignChoices(VIEW, VIEW.lines[2]).map((c) => (c.sep ? '|' : c.label))
+  assert.deepEqual(choices, ['Me', 'Sam', 'Ruth', '|', 'Lena', 'Tomas', 'Ann', '|', 'New name…'])
+  assert.equal(B.reassignChoices(VIEW, { i: 9, label: 'Me' })[0].label, 'Sam', 'a Me line has no Me')
+  // The box's Not this speaker… opens the same list; Me sends fix 'me'.
+  const { doc, b, calls } = await box()
+  const { button } = await dom()
+  const pop = b.open(VIEW, 'Speaker 2', 2, null)
+  button(pop, 'Not this speaker…').click()
+  const { byTag, labelOf } = await dom()
+  const menuButtons = byTag(doc.body, 'button').filter((x) => x.getAttribute('role') === 'menuitem')
+  assert.equal(labelOf(menuButtons[0]), 'Me')
+  menuButtons[0].click()
+  assert.deepEqual(calls, [['fix', { index: 2, to: 'me' }]])
+})
+
+test('ui: the box names on click (every line or this line), plays a clip, forgets; Me has no box', async () => {
+  const { b, calls } = await box()
+  const { button, byTag } = await dom()
+  let pop = b.open(VIEW, 'Speaker 2', 3, null)
+  assert.match(pop.textContent, /Suggested by Claude: not a name until you confirm it/)
+  const input = byTag(pop, 'input')[0]
+  assert.equal(input.value, 'Lena', 'the suggestion is filled in, not applied')
+  button(pop, 'Every line of Speaker 2 (2)').click()
+  assert.deepEqual(calls.at(-1), ['name', { label: 'Speaker 2', name: 'Lena' }])
+  pop = b.open(VIEW, 'Speaker 2', 3, null)
+  byTag(pop, 'input')[0].value = 'Ann'
+  button(pop, 'This line only').click()
+  assert.deepEqual(calls.at(-1), ['name', { index: 3, name: 'Ann' }])
+  pop = b.open(VIEW, 'Speaker 3', null, null)
+  assert.match(pop.textContent, /Recognised by voice \(0\.71\)/)
+  assert.equal(button(pop, 'This line only'), undefined, 'opened from the rail: no line')
+  byTag(pop, 'button').find((x) => x.getAttribute('title') === 'Play this clip (pauses the meeting)').click()
+  assert.deepEqual(calls.at(-1), ['playClip', 4])
+  button(pop, 'Forget this name').click()
+  assert.deepEqual(calls.at(-1), ['forget', { label: 'Speaker 3' }])
+  assert.equal(b.open(VIEW, 'Me', 0, null), null)
+  assert.equal(calls.at(-1)[0], 'toast')
+  // No audio: naming only.
+  pop = b.open({ ...VIEW, audio: false }, 'Speaker 1', 0, null)
+  assert.equal(byTag(pop, 'input').filter((x) => x.getAttribute('type') === 'checkbox').length, 0)
+  assert.equal(button(pop, 'Not this speaker…'), undefined)
+})
+
+test("ui: a question mark only where the host doubts a line's voice", () => {
+  // Claude's pass gives no doubts (only the host's voice check does): the rows draw '?' from view.lines[].doubt alone.
+  const src = fs.readFileSync(path.join(ROOT, 'overlay', 'rows.js'), 'utf8')
+  assert.match(src, /r\.doubt \?/)
+  for (const f of ['rows.js', 'box.js', 'summary.js']) assert.ok(!/doubts/.test(fs.readFileSync(path.join(ROOT, 'overlay', f), 'utf8')), f)
+})
