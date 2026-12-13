@@ -384,7 +384,7 @@ test('ui: the box names on click (every line or this line), plays a clip, forget
 test("ui: a question mark only where the host doubts a line's voice", () => {
   // Claude's pass gives no doubts (only the host's voice check does): the rows draw '?' from view.lines[].doubt alone.
   const src = fs.readFileSync(path.join(ROOT, 'overlay', 'rows.js'), 'utf8')
-  assert.match(src, /r\.doubt \?/)
+  assert.match(src, /if \(!r\.doubt\) return/)
   for (const f of ['rows.js', 'box.js', 'summary.js']) assert.ok(!/doubts/.test(fs.readFileSync(path.join(ROOT, 'overlay', f), 'utf8')), f)
 })
 
@@ -676,4 +676,261 @@ test('ui: the box on an unnamed speaker says once to name it first; each clip ke
     assert.notEqual(byTag(l, 'input')[0].getAttribute('disabled'), null)
   }
   assert.ok(!doc.body.textContent.includes('Name this speaker first'), 'said once, in the head, not per clip')
+})
+
+
+// ---------- the correctness review's rows: each pins a rule a test could pass without ----------
+
+const clone = (x) => JSON.parse(JSON.stringify(x))
+const dialogs = (D, doc) => [...D.all(doc.body)].filter((e) => e.getAttribute && e.getAttribute('role') === 'dialog')
+const theBox = (D, doc) => dialogs(D, doc).find((e) => /^Speaker /.test(e.getAttribute('aria-label') || ''))
+const checkboxes = (D, el) => D.byTag(el, 'input').filter((x) => x.getAttribute('type') === 'checkbox')
+const toastEl = (D, doc) => [...D.all(doc.body)].find((e) => /(^| )toast( |$)/.test(e.getAttribute('class') || ''))
+/** The view after the person named Speaker 2 Lena (the suggestion confirmed). */
+const NAMED = (() => {
+  const v = clone(VIEW)
+  v.labels[2] = { label: 'Speaker 2', name: 'Lena', source: 'confirmed' }
+  v.suggested = []
+  v.lines[2].speaker = 'Lena'
+  v.lines[3].speaker = 'Lena'
+  return v
+})()
+
+test('ui: the box opened by Confirm is drawn again when the naming lands', async () => {
+  const { doc, session, P, D } = await page()
+  D.button(P.rail, 'Confirm').click()
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'o' } })
+  assert.match(theBox(D, doc).textContent, /Name this speaker to pick/, 'the host had not sent the new names yet')
+  session.set({ ...session.state(), view: NAMED })
+  session.emit('delta', { pass: 'p1', lines: [2, 3], labels: true })
+  const b = theBox(D, doc)
+  assert.ok(b, 'the box stays open')
+  assert.match(b.textContent, /Lena's samples · 0 of 3 picked/)
+  assert.equal(checkboxes(D, b).filter((c) => c.getAttribute('disabled') === null).length, 1, 'the 12 s clip can be ticked now')
+})
+
+test('ui: a tick redraws the box from the view; a refused tick unchecks', async () => {
+  const { doc, session, P, D } = await page()
+  P.box.open(VIEW, 'Speaker 1', null, null, {})
+  const cb = checkboxes(D, theBox(D, doc))[0]
+  cb.checked = true
+  cb.dispatch('change')
+  assert.deepEqual(session.calls.at(-1), ['tick', { index: 0, on: true }])
+  session.emit('done', { req: 1, kind: 'tick', ok: false, text: 'Three samples already.' })
+  assert.equal(checkboxes(D, theBox(D, doc))[0].checked, false, 'refused: the box shows what the view says')
+  const ticked = clone(VIEW)
+  ticked.clips['Speaker 1'][0].ticked = true
+  session.set({ ...session.state(), view: ticked })
+  session.emit('delta', { pass: 'p1', clips: true })
+  const b = theBox(D, doc)
+  assert.equal(checkboxes(D, b)[0].checked, true)
+  assert.match(b.textContent, /1 of 3 picked/)
+})
+
+test('ui: under 1100 px a speaker picked from Speakers ▾ opens its box and the box stays', async () => {
+  const { doc, P, D, timers } = await page()
+  D.button(P.bar, 'Speakers ▾').click()
+  const menu = dialogs(D, doc).find((e) => e.getAttribute('aria-label') === 'Speakers')
+  assert.ok(menu)
+  const pick = D.byTag(menu, 'button').find((b) => /Lena/.test(b.textContent))
+  pick.click()
+  for (const fn of timers.splice(0)) fn()
+  assert.equal(P.box.isOpen(), true)
+  assert.ok(theBox(D, doc), 'the box is still in the page')
+  assert.equal(dialogs(D, doc).some((e) => e.getAttribute('aria-label') === 'Speakers'), false, 'the menu went')
+})
+
+test('ui: a click on a note card scrolls to its place and flashes it, also when it locates', async () => {
+  const { doc, panel, P, D } = await page()
+  const lay = P.rows.layout()
+  const at = lay.starts[2] + 'Not much, '.length
+  const k = kit.makeAnchor(lay.full, at, at + 'the notes'.length)
+  const note = { id: 'n1', quote: '00:14 Lena?: the notes', anchor: { ...k.anchor, t: 14, lineFrom: 2, lineTo: 2 }, text: '', rev: 1, author: { access: 'owner' } }
+  assert.ok(P.rows.locate(note), 'the note locates')
+  panel.pushNotes({ global: '', notes: [note], rev: 1 })
+  await D.flush()
+  const q = [...D.all(doc.body)].find((e) => /cc-kit-note-q/.test(e.getAttribute('class') || ''))
+  assert.ok(q, 'the card shows its quote')
+  q.click()
+  assert.match(P.rows.rowOf(2).getAttribute('class'), /flash/)
+})
+
+test('ui: a line the voice check left out shows its label, in the row, the filter and the search', async () => {
+  const v = clone(VIEW)
+  v.lines.push({ i: 5, start: 60, end: 66, label: 'Speaker 3', speaker: 'Speaker 3', text: 'One more thing on invoices.', fix: null, doubt: { why: 'left' } })
+  const { P, D } = await page({ view: v })
+  const who = P.rows.rowOf(5).childNodes[1]
+  assert.equal(who.textContent, 'Speaker 3')
+  assert.equal(P.rows.rowOf(4).childNodes[1].textContent, 'Ruth', 'the label is still Ruth on its other lines')
+  assert.ok(P.rows.rowOf(5).childNodes.some((c) => /(^| )doubt( |$)/.test(c.getAttribute && (c.getAttribute('class') || ''))), 'with its ?')
+  assert.deepEqual(D.byTag(P.spk, 'option').map((o) => o.textContent), ['All speakers', 'Sam', 'Lena?', 'Ruth', 'Speaker 3'])
+  P.q.value = 'ruth invoices'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, '1 of 1', 'only the line the transcript gives Ruth')
+  assert.equal(P.rows.rows().find((r) => r.i === 5).who, 'Speaker 3', 'a note quote names it by its label')
+})
+
+test("ui: the name on a moved line opens its current speaker's box; This line was… lists from there", async () => {
+  const v = clone(VIEW)
+  v.lines[3] = { ...v.lines[3], speaker: 'Ruth', fix: 'moved' }
+  const { doc, P, D } = await page({ view: v })
+  P.rows.rowOf(3).childNodes[1].click()
+  const b = theBox(D, doc)
+  assert.equal(b.getAttribute('aria-label'), 'Speaker Ruth')
+  const choices = B.reassignChoices(v, v.lines[3]).filter((c) => !c.sep).map((c) => c.label)
+  assert.deepEqual(choices, ['Me', 'Sam', 'Lena?', 'Lena', 'Tomas', 'Ann', 'New name…'], 'Ruth is where it is now, so not offered')
+  assert.equal(B.currentLabel(v, { label: 'Speaker 2', speaker: 'Nora', fix: 'moved' }), null, 'moved to a name with no label')
+})
+
+test('ui: the search finds a line by the name its row shows', async () => {
+  const v = clone(VIEW)
+  v.lines[3] = { ...v.lines[3], speaker: 'Ruth', fix: 'moved' }
+  const { P } = await page({ view: v })
+  P.q.value = 'ruth'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, '1 of 2', 'the moved line and Ruth\'s own, never Lena\'s line under the same label')
+})
+
+test('ui: Shift+→ while playing moves by a seek (the player debounces), never a new play per key', async () => {
+  const { doc, player } = await page({}, { play: 'playing' })
+  doc.dispatch('keydown', { key: 'ArrowRight', shiftKey: true })
+  doc.dispatch('keydown', { key: 'ArrowRight', shiftKey: true, repeat: true })
+  assert.deepEqual(player.calls.map((c) => c[0]), ['seek', 'seek'])
+  assert.equal(player.calls[0][1], 9)
+})
+
+test('ui: a naming patches the rows in place: the words, the now row and the search position stay', async () => {
+  const { session, P } = await page()
+  const row = P.rows.rowOf(2)
+  const words = wordsNode(row)
+  P.rows.setNow(3)
+  P.q.value = 'the'
+  P.q.dispatch('input')
+  P.step(1)
+  assert.equal(P.cnt.textContent, '2 of 2')
+  session.set({ ...session.state(), view: NAMED })
+  session.emit('delta', { pass: 'p1', lines: [2, 3], labels: true })
+  // ok(a === b), never equal(a, b): a failing equal would print two DOM trees, which takes minutes.
+  assert.ok(P.rows.rowOf(2) === row, 'the same row element')
+  assert.ok(wordsNode(P.rows.rowOf(2)) === words, 'the same words node: a selection in it survives')
+  assert.equal(row.childNodes[1].textContent, 'Lena')
+  assert.match(P.rows.rowOf(3).getAttribute('class'), /(^| )now( |$)/)
+  assert.equal(P.cnt.textContent, '2 of 2')
+})
+
+test('ui: every change of a query stops following, refining one included', async () => {
+  const { player, P } = await page()
+  player.emit('state', { play: 'playing', clip: null, underruns: 0 })
+  P.q.value = 'in'
+  P.q.dispatch('input')
+  assert.equal(P.follow().follow, false)
+  P.pill.click()
+  assert.equal(P.follow().follow, true)
+  P.q.value = 'inv'
+  P.q.dispatch('input')
+  assert.equal(P.follow().follow, false)
+})
+
+test('ui: the box shows every ticked clip past the eighth and counts picks per person', () => {
+  const many = Array.from({ length: 10 }, (_, k) => ({ i: k, start: k * 10, end: k * 10 + 9, measured: true, ticked: k === 8 }))
+  const v = { ...clone(VIEW), lines: [], clips: { 'Speaker 1': many } }
+  assert.deepEqual(B.clipRows(v, 'Speaker 1').map((c) => c.i), [0, 1, 2, 3, 4, 5, 6, 7, 8])
+  const two = clone(VIEW)
+  two.labels.push({ label: 'Speaker 4', name: 'Sam', source: 'confirmed' })
+  two.clips['Speaker 1'][0].ticked = true
+  two.clips['Speaker 4'] = [{ i: 9, start: 90, end: 99, measured: true, ticked: true }, { i: 10, start: 100, end: 109, measured: true, ticked: true }]
+  assert.match(B.clipsHead(two, 'Speaker 1'), /3 of 3 picked/)
+  assert.equal(B.tickState(two, 'Speaker 1', { start: 0, end: 9, measured: true }).can, false, 'Sam has three on his other label')
+})
+
+test('ui: a clip under 5 s reads its whole seconds, never rounded up to 5', () => {
+  assert.equal(B.tickState(VIEW, 'Speaker 1', { start: 0, end: 4.6 }).why, '4 s · too short')
+})
+
+test('ui: under 700 px the search still shows its count and its no-hits line', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'overlay', 'meeting.css'), 'utf8')
+  const narrow = css.slice(css.indexOf('@media (max-width: 699px)'))
+  const block = narrow.slice(0, narrow.indexOf('\n}'))
+  assert.ok(block.includes('.search .cnt'), 'the narrow layout places the count')
+  assert.ok(!/\.search \.cnt \{[^}]*display: none/.test(block))
+})
+
+test('ui: a note on the second of two equal words marks the second', () => {
+  const rows = [{ i: 0, start: 0, words: 'yes, and then yes again', who: 'Sam' }]
+  const lay = R.layout(rows)
+  const made = kit.makeAnchor(lay.full, 14, 17)
+  const note = { id: 'n', quote: '00:00 Sam: yes', anchor: { ...made.anchor, t: 0, lineFrom: 0, lineTo: 0 } }
+  assert.deepEqual(R.locateNote(rows, lay, note), { start: 14, end: 17 })
+  const first = kit.makeAnchor(lay.full, 0, 3)
+  assert.deepEqual(R.locateNote(rows, lay, { ...note, anchor: { ...first.anchor, t: 0, lineFrom: 0, lineTo: 0 } }), { start: 0, end: 3 })
+})
+
+test('ui: a refused or abandoned clip leaves the Undo toast alone (the player reports its own failures)', async () => {
+  const { doc, session, D } = await page()
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'o' } })
+  session.emit('done', { req: 2, kind: 'clip', ok: false, reason: 'superseded', text: 'This clip could not be played.' })
+  const t = toastEl(D, doc)
+  assert.match(t.textContent, /Speaker 2 is Lena/)
+  assert.ok(D.button(t, 'Undo'))
+})
+
+test('ui: ˄ ˅ step only through the hits the speaker filter shows', async () => {
+  const { P } = await page()
+  P.spk.value = 'Ruth'
+  P.spk.dispatch('change')
+  P.q.value = 'the'
+  P.q.dispatch('input')
+  assert.equal(P.cnt.textContent, '2 of 2', 'the first hit shown is Ruth\'s')
+  P.step(1)
+  assert.equal(P.cnt.textContent, '2 of 2', 'Lena\'s hidden line is skipped')
+  P.step(-1)
+  assert.equal(P.cnt.textContent, '2 of 2')
+})
+
+// ---------- the panel page, run as the app runs it ----------
+
+async function panelPage() {
+  const D = await dom()
+  const doc = new D.FakeDocument()
+  const main = doc.createElement('div')
+  main.setAttribute('id', 'main')
+  doc.body.appendChild(main)
+  doc.getElementById = (id) => [...D.all(doc.body)].find((e) => e.getAttribute && e.getAttribute('id') === id) || null
+  const posts = []
+  const timers = []
+  let onMsg = null
+  const ccPanel = { view: { remote: false }, post: (m) => posts.push(m), onMessage: (f) => (onMsg = f), onConnect: (f) => f() }
+  const sb = { document: doc, ccPanel, ListenLogic: require('../panels/listen/logic.js'), setTimeout: (fn) => (timers.push(fn), timers.length), clearTimeout: () => {} }
+  sb.globalThis = sb
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'panels', 'listen', 'index.js'), 'utf8'), sb)
+  const send = (m) => onMsg(m)
+  send({ type: 'state', installed: true, folder: { path: '/x' } })
+  send({ type: 'meetings', list: [{ name: 'm1', date: 'Fri 11 Dec', seconds: 60, transcript: true, audio: true }] })
+  return { D, doc, posts, timers, send }
+}
+
+test('panel: Transcribe again asks first, in place, as the window does', async () => {
+  const { D, doc, posts } = await panelPage()
+  const b = D.button(doc.body, 'Transcribe again')
+  b.click()
+  assert.equal(posts.filter((p) => p.type === 'transcribe').length, 0, 'the first click only asks')
+  assert.equal(b.textContent, 'Confirm: Transcribe again')
+  assert.match(b.getAttribute('title'), /note that no longer matches/)
+  b.click()
+  assert.equal(JSON.stringify(posts.at(-1)), JSON.stringify({ type: 'transcribe', name: 'm1' }))
+})
+
+test('panel: a state message keeps the hit list as it is when the hits did not change', async () => {
+  const { D, doc, posts, timers, send } = await panelPage()
+  const gq = doc.getElementById('gq')
+  gq.value = 'invoices'
+  gq.dispatch('input')
+  for (const fn of timers.splice(0)) fn()
+  const seq = posts.at(-1).seq
+  send({ type: 'hits', seq, hits: [{ meeting: 'm1', title: 'Weekly', date: 'Fri', names: [], count: 1, rows: [{ i: 4, t: 40, speaker: 'Ruth', text: 'The invoices are through.', marks: [[4, 12]] }] }] })
+  const list = D.byTag(doc.getElementById('meetings'), 'ul')[0]
+  assert.ok(list)
+  send({ type: 'state', installed: true, folder: { path: '/x' } })
+  send({ type: 'meetings', list: [{ name: 'm1', date: 'Fri 11 Dec', seconds: 60, transcript: true, audio: true }] })
+  assert.ok(D.byTag(doc.getElementById('meetings'), 'ul')[0] === list, 'the same list element')
 })
