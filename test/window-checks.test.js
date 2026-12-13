@@ -280,7 +280,7 @@ function toneWav(file, rate, seconds) {
 test('player: a part of a 48 kHz recording fits in one overlay message', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-rate-'))
   try {
-    for (const rate of [16000, 48000]) {
+    for (const rate of [16000, 44100, 48000]) {
       const dir = path.join(home, String(rate))
       fs.mkdirSync(dir)
       toneWav(path.join(dir, 'me.wav'), rate, 25)
@@ -288,7 +288,10 @@ test('player: a part of a 48 kHz recording fits in one overlay message', () => {
       const inf = A.info(dir)
       // Positive control: the player takes the recording (else a refusal would pass this test).
       assert.equal(inf.ok, true, rate + ' Hz is taken')
-      assert.equal(inf.rate, rate)
+      // The agreed behaviour: parts and clips go out at most 24 kHz, and info reports that rate (44.1 kHz goes out at
+      // a whole divisor of its own rate, so only the cap is asserted there).
+      assert.ok(inf.rate <= 24000, rate + ' Hz goes out at ' + inf.rate + ' Hz')
+      if (rate !== 44100) assert.equal(inf.rate, Math.min(rate, 24000))
       for (let k = 0; k < inf.parts; k++) {
         const p = A.part(dir, k, inf.gain)
         assert.equal(p.ok, true)
