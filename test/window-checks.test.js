@@ -188,6 +188,33 @@ test('box: Confirm opens the box on the confirmed name, not the suggestion', asy
   assert.match(pop().textContent, /Named by you/)
 })
 
+// ---------- a row menu across a new transcript ----------
+
+// In the real window: Transcribe again, then a row's ⋯ › This was… opened on line 0 ("Two replies already…") while it
+// ran. The new transcript landed with the menu still open; a click on Tomas named the new line 0 ("Okay, let's start…"),
+// a line the person never chose (names.json `lines["0"]`, sent with the new pass, so the host took it).
+test('rows: a "This line was…" menu opened before a new transcript does not name a line of the new one', async () => {
+  const { D, doc, session, P } = await page()
+  D.button(P.rows.rowOf(4), '⋯').click()
+  const was = [...D.all(doc.body)].find((e) => e.getAttribute('role') === 'menuitem' && /This was/.test(e.textContent))
+  assert.ok(was, 'the row menu has This was…')
+  was.click()
+  const menuNow = () => [...D.all(doc.body)].find((e) => e.getAttribute('aria-label') === 'This line was')
+  // Positive control: the menu is open on line 4 and offers Tomas.
+  assert.ok(menuNow(), 'the This line was… menu is open')
+  assert.ok(D.button(menuNow(), 'Tomas'), 'it offers Tomas')
+  // Transcribe again finishes: a new pass whose line 4 is another sentence.
+  const fresh = { ...VIEW, pass: 'p2', lines: VIEW.lines.map((l) => (l.i === 4 ? { ...l, text: 'Okay, so the release went out on Monday.' } : l)) }
+  session.set({ ...session.state(), view: fresh })
+  session.emit('state', session.state())
+  await D.flush()
+  const before = session.calls.length
+  const stale = menuNow()
+  if (stale && D.button(stale, 'Tomas')) D.button(stale, 'Tomas').click()
+  const sent = session.calls.slice(before).filter(([k]) => k === 'fix' || k === 'name')
+  assert.deepEqual(sent, [], 'a menu opened on "Not much, the notes are done." named line 4 of the new transcript: ' + JSON.stringify(sent))
+})
+
 // ---------- the Summary card ----------
 
 test("summary: an action item's due does not follow the sentence's own full stop", () => {
