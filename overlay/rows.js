@@ -25,8 +25,12 @@
     return h ? h + ':' + p(Math.floor((t % 3600) / 60)) + ':' + p(t % 60) : p(Math.floor(t / 60)) + ':' + p(t % 60)
   }
 
-  /** The words as a row shows them: one line (a row's text is one text node; "\n" is the rows' separator). */
-  const wordsOf = (text) => String(text == null ? '' : text).replace(/\s+/g, ' ').trim()
+  /**
+   * The words as a row shows them: one line (a row's text is one text node; "\n" is the rows' separator). Each
+   * whitespace character becomes one space, never collapsed, so offsets into the line's text (search ranges) stay
+   * offsets into its words.
+   */
+  const wordsOf = (text) => String(text == null ? '' : text).replace(/\s/g, ' ')
 
   /**
    * Where each row's words sit in text(): rows [{ i, words }] in order. starts[k]..ends[k] is row k's words; the
@@ -184,8 +188,9 @@
   /**
    * The rows in root. opts: { doc, kit, root, nameOf(row) (the name for a quote), on: { play(i), name(i, el),
    * more(i, el), doubt(i, el), clearFilter() }, setTimeout, clearTimeout }.
-   * render(rows, { headings, audio }) draws every row: rows [{ i, start, words, label, who, whoClass, gone, goneText,
-   * doubt }], headings [{ before: i, title, muted }]. The adapter is .rendered.
+   * render(rows, { headings, audio }) draws every row: rows [{ i, start, words, label, spk (the speaker filter's key:
+   * the shown name, two labels with one confirmed name are one speaker), who, whoClass, gone, goneText, doubt }],
+   * headings [{ before: i, title, muted }]. The adapter is .rendered.
    */
   function create(opts) {
     const doc = opts.doc
@@ -288,7 +293,7 @@
         run = 0
       }
       rows.forEach((r, k) => {
-        const hide = !!filter && r.label !== filter
+        const hide = !!filter && r.spk !== filter
         rowEls[k].hidden = hide
         if (hide) run++
         else flush(k)

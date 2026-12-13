@@ -22,10 +22,10 @@ const kit = loadKit()
 
 /** An invented meeting: Sam opens, Lena (suggested) answers, Ruth asks Tomas. */
 const ROWS = [
-  { i: 0, start: 0, words: "Okay, let's start.", label: 'Speaker 1', who: 'Sam' },
-  { i: 1, start: 9, words: 'Lena, anything from you?', label: 'Speaker 1', who: 'Sam' },
-  { i: 2, start: 14, words: 'Not much, the notes are done.', label: 'Speaker 2', who: 'Lena?', whoClass: 'sg' },
-  { i: 3, start: 192, words: 'Tomas, did the quote come?', label: 'Speaker 3', who: 'Ruth' },
+  { i: 0, start: 0, words: "Okay, let's start.", label: 'Speaker 1', spk: 'Sam', who: 'Sam' },
+  { i: 1, start: 9, words: 'Lena, anything from you?', label: 'Speaker 1', spk: 'Sam', who: 'Sam' },
+  { i: 2, start: 14, words: 'Not much, the notes are done.', label: 'Speaker 2', spk: 'Speaker 2', who: 'Lena?', whoClass: 'sg' },
+  { i: 3, start: 192, words: 'Tomas, did the quote come?', label: 'Speaker 3', spk: 'Ruth', who: 'Ruth' },
 ]
 
 /** A selection over a fake Range, as getSelection() gives it. */
@@ -173,7 +173,7 @@ test('ui: no selection menu while a speaker filter is on; hidden rows fold into 
   select(doc, wordsNode(rows.rowOf(3)), 0, wordsNode(rows.rowOf(3)), 5)
   doc.dispatch('selectionchange')
   assert.equal(menu.el.hidden, false)
-  rows.setFilter('Speaker 1')
+  rows.setFilter('Sam')
   doc.dispatch('selectionchange')
   assert.equal(menu.el.hidden, true)
   assert.equal(rows.rendered.selection(), null)
