@@ -3,7 +3,7 @@
 // state (ccKit.connect: greetings, chunked states, loading and failure), merges the host's deltas, checks every host
 // message's shape before anything is drawn from it (overlay/logic.js), and gives every action one answer.
 //
-// API (task 05 builds on it; the page loads it as a classic script, globalThis.ListenSession):
+// API (the window's drawing code builds on it; the page loads it as a classic script, globalThis.ListenSession):
 //   const s = ListenSession.create({ panel = ccPanel, kit = ccKit })
 //   s.state()      { access, tab, person, features, status, meeting, busy, view, draft, analysis, prep, audio, notesSent }
 //   s.on(event, fn) -> off      init, drawer, status, state, delta, done, prep, goto (and part, clipAudio for the player)

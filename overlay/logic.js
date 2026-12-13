@@ -4,7 +4,7 @@
 // other modules (session.js, player.js, and the drawing code) only act on what these return. Nothing here is a
 // permission: the host checks every action again.
 //
-// API (task 05 builds on it):
+// API (the window's drawing code builds on it):
 //   lineAt(lines, t)                       the index of the last line starting at or before t, -1 before the first
 //   followState(prev, event)               read-along: { follow, pill, playing, query }
 //   searchHits(lines, names, topics, q)    in-meeting search: { words, lines: [{ i, ranges }], topics: [k], count }
@@ -36,29 +36,31 @@
 
   /**
    * Read-along. The view follows the playing line until the person scrolls it themself (wheel, touch, PageUp/PageDown,
-   * a scrollbar drag: never a `scroll` event, which the page's own scrollIntoView fires too); then it stays where they
-   * left it, with "↓ Back to <position>" (`pill`) while sound plays, and follows again only from Back to or the next
-   * play (a line click, a seek: the person's own move of the playhead). Following yanked back after a few seconds
-   * would pull the text away from someone reading or selecting. A search query hides nothing, so with one on the view
-   * does not follow at all, and clearing it does not resume following (the person was reading the hits).
+   * a scrollbar drag: never a `scroll` event, which the page's own scrollIntoView fires too) or types a search query
+   * (they are reading the hits); then it stays where they left it, with "↓ Back to <position>" (`pill`) while sound
+   * plays, and follows again only from Back to or the next play (a line click, or a seek while playing, which plays
+   * from there), query or not. Clearing the query does not resume it, and following never comes back by itself:
+   * yanked back after a few seconds, the text would move away from someone reading or selecting.
    */
   function followState(prev, event) {
     const s = prev && typeof prev === 'object' ? { ...prev } : { follow: true, pill: false, playing: false, query: false }
     const type = event && event.type
-    if (type === 'play' || type === 'seek') {
-      if (type === 'play') s.playing = true
-      s.follow = !s.query
+    if (type === 'play') {
+      s.playing = true
+      s.follow = true
+    } else if (type === 'seek') {
+      if (s.playing) s.follow = true
     } else if (type === 'pause') {
       s.playing = false
     } else if (type === 'userScroll') {
       s.follow = false
     } else if (type === 'back') {
-      s.follow = !s.query
+      s.follow = true
     } else if (type === 'query') {
-      s.query = !!event.on
+      s.query = !!(event && event.on)
       if (s.query) s.follow = false
     }
-    s.pill = !s.follow && s.playing && !s.query
+    s.pill = !s.follow && s.playing
     return s
   }
 
@@ -143,7 +145,7 @@
     return out
   }
 
-  /** The kit state the host sends (interface "Kit state"), or null when it is not one. Lines indexed by `i`. */
+  /** The kit state the host sends (lib/window.js), or null when it is not one. Lines indexed by `i`. */
   function checkState(raw) {
     if (!isObj(raw) || !isObj(raw.meeting)) return null
     const s = {
@@ -184,7 +186,7 @@
   }
 
   /**
-   * A delta applied to `state` (interface "Host ↔ page", spec answers): each changed line is sent whole without its
+   * A delta applied to `state` (the host's listen.delta): each changed line is sent whole without its
    * text and replaces the old one (so a cleared doubt or fix is gone), the text kept from the state; labels, clips,
    * suggested, rejected and known replace whole when present; busy and notesSent may ride along. A delta of another
    * pass, or naming a line the view does not have, changes nothing: { state, changed } or null.

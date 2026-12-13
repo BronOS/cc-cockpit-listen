@@ -1,11 +1,11 @@
 'use strict'
 // The meeting window's player: the mixed recording at 1x through Web Audio (a plugin page cannot load media: its CSP
-// has no media-src), in 10 s parts the host reads from me.wav and them.wav (design §2).
+// has no media-src), in 10 s parts the host reads from me.wav and them.wav (docs/design-window.md §2).
 //
 // Rules this file keeps:
 //  - One AudioContext at the recording's own rate (16 kHz), so the parts are not resampled one by one (0.4.0's default
 //    rate context resampled each part on its own and the joins could click). Made and resumed inside play() (a real
-//    browser starts sound only inside a gesture, so task 05 calls play, playLine, playClip and seek straight from the
+//    browser starts sound only inside a gesture, so the drawing code calls play, playLine, playClip and seek straight from the
 //    click or key handler, with no await before).
 //  - Pull, not push: parts asked by integer index on the fixed 10 s grid, never by float seconds; at most 3 asks in
 //    flight; each part's end asks for the part 20 s ahead. Every ask carries the epoch; a seek, a pause or a stop bumps
@@ -19,7 +19,7 @@
 //    headphones are about 0.2 s behind the clock).
 //  - A speaker box clip (playClip) pauses the meeting and shares its epoch; the meeting stays paused afterwards.
 //
-// API (task 05 builds on it; the page loads it as a classic script, globalThis.ListenPlayer):
+// API (the window's drawing code builds on it; the page loads it as a classic script, globalThis.ListenPlayer):
 //   const p = ListenPlayer.create({ session })
 //   p.play(at?), p.pause(), p.toggle(), p.seek(t), p.playLine(i), p.playClip(i), p.position(), p.dispose()
 //   p.state()  { play: 'none' | 'paused' | 'loading' | 'playing' | 'stopped', clip, message?, underruns }
@@ -92,7 +92,7 @@
     let next = 0 // the next part to schedule
     let when = null // the context time the next part starts at
     const pending = new Map() // index -> { samples, rate, last }: arrived, waiting for the part before it
-    const inflight = new Map() // index -> asked at (ms)
+    const inflight = new Map() // index -> { at (ms), req }: the asks of this epoch not answered yet
     const retried = new Set()
     let entries = [] // the parts scheduled: { index, when, off, dur }
     let sources = []
@@ -186,8 +186,9 @@
       const a = audio()
       if (!a || index < 0 || index >= partCount(a) || index < next || inflight.has(index) || pending.has(index)) return
       if (inflight.size >= MAX_IN_FLIGHT) return
-      inflight.set(index, timers.now())
-      session.request('play', { epoch, index })
+      const ask = { at: timers.now(), req: null }
+      inflight.set(index, ask)
+      ask.req = session.request('play', { epoch, index })
     }
 
     function play(at) {
@@ -199,9 +200,11 @@
         emit('error', { reason: 'nosound', message: "This browser can't play sound here." })
         return
       }
-      let t = at === undefined || at === null ? t0 : Number(at)
+      const resume = at === undefined || at === null
+      let t = resume ? t0 : Number(at)
       if (!Number.isFinite(t) || t < 0) t = 0
-      if (t >= a.seconds - 0.05) t = 0 // from the end: start again
+      // Play with no time given, at the end, starts again; a time given (a seek to the end) stays there and ends.
+      if (t >= a.seconds - 0.05) t = resume ? 0 : Math.max(0, a.seconds - 0.05)
       halt()
       t0 = t
       startIndex = Math.floor(t / PART)
@@ -235,23 +238,29 @@
     function onPart(m) {
       if (m.epoch !== epoch || !inflight.has(m.index)) return
       inflight.delete(m.index)
-      if (m.error) {
-        if (m.error === 'rate' && !retried.has(m.index)) {
-          retried.add(m.index)
-          const e = epoch
-          timers.setTimeout(() => {
-            if (e === epoch) want(m.index)
-          }, RATE_RETRY_MS)
-          return
-        }
-        return fail(typeof m.error === 'string' ? m.error : 'gone', typeof m.message === 'string' ? m.message : '')
-      }
+      if (m.error) return refused(m.index, typeof m.error === 'string' ? m.error : 'gone', typeof m.message === 'string' ? m.message : '')
       const a = audio()
       if (!a || m.rate !== a.rate) return fail('range', 'The recording changed: open the meeting again.')
       const samples = Logic.pcmFloat(m.data)
       if (!samples.length) return fail('range', 'The recording has nothing at that time.')
       pending.set(m.index, { samples, rate: m.rate, last: m.last === true })
       schedule()
+    }
+
+    /**
+     * An ask the host refused, as a part's `error` or a listen.done of its req: one 'rate' refusal per part (the
+     * host's cap on asks per copy) is asked again after 1 s; anything else, or a second one, stops the player.
+     */
+    function refused(index, reason, text) {
+      if (reason === 'rate' && !retried.has(index)) {
+        retried.add(index)
+        const e = epoch
+        timers.setTimeout(() => {
+          if (e === epoch) want(index)
+        }, RATE_RETRY_MS)
+        return
+      }
+      fail(reason, text)
     }
 
     function schedule() {
@@ -298,8 +307,8 @@
 
     function onTick() {
       const now = timers.now()
-      for (const at of inflight.values()) {
-        if (now - at > STALL_MS) return fail('stall', 'No answer from Listen for 3 seconds.')
+      for (const ask of inflight.values()) {
+        if (now - ask.at > STALL_MS) return fail('stall', 'No answer from Listen for 3 seconds.')
       }
       if (st.play === 'playing') emitPosition()
     }
@@ -347,7 +356,7 @@
         }
       }, STALL_MS)
       setState({ clip: index })
-      session.request('clip', { epoch, index })
+      c.req = session.request('clip', { epoch, index })
     }
 
     function onClip(m) {
@@ -384,11 +393,17 @@
       }
     }
 
-    // A rejected ask (listen.done ok:false for a part or a clip) stops what it was for, as a failed part does.
+    // A refused ask (listen.done ok:false) counts only for its own req: a refusal of an ask a seek or a pause already
+    // abandoned changes nothing. For a part it is handled as the part's error; for a clip it ends the clip.
     function onDone(d) {
       if (d.ok) return
-      if (d.kind === 'play' && (st.play === 'playing' || st.play === 'loading')) fail(d.reason || 'invalid', d.text)
-      else if (d.kind === 'clip' && clip) {
+      if (d.kind === 'play') {
+        for (const [index, ask] of inflight) {
+          if (ask.req !== d.req) continue
+          inflight.delete(index)
+          return refused(index, d.reason || 'invalid', d.text)
+        }
+      } else if (d.kind === 'clip' && clip && clip.req === d.req) {
         endClip()
         emit('error', { reason: d.reason || 'invalid', message: d.text || 'This clip could not be played.' })
       }
