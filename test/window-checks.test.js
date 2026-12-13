@@ -187,3 +187,15 @@ test('box: Confirm opens the box on the confirmed name, not the suggestion', asy
   assert.doesNotMatch(pop().textContent, /Suggested by Claude/, 'the box still says the name is only a suggestion')
   assert.match(pop().textContent, /Named by you/)
 })
+
+// ---------- the Summary card ----------
+
+test("summary: an action item's due does not follow the sentence's own full stop", () => {
+  // The model writes items as sentences ("…send the numbers to the team.") and `due` as a bare word ("Monday"): the
+  // card drew "…to the team., Monday" for most items of a real haiku pass.
+  const t = S.actionText({ who: { label: 'Me' }, text: 'Check the cabling line items and send the numbers to the team.', due: 'Monday' }, (l) => l)
+  assert.doesNotMatch(t, /[.!?],/, t)
+  assert.match(t, /Monday/, 'the due is still shown')
+  // Positive control: an item with no full stop keeps the join as designed.
+  assert.equal(S.actionText({ who: { label: 'Tomas' }, text: 'Forward the quote', due: 'by Friday' }, (l) => l), 'Tomas: Forward the quote, by Friday')
+})
