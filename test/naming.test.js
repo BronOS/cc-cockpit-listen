@@ -484,3 +484,18 @@ test('naming: names.json written for another pass keeps its confirmed names and 
   N.relabel(g.dir, { voicesFile: g.voicesFile })
   assert.equal(N.view(g.dir, { voicesFile: g.voicesFile }).labels.find((l) => l.label === 'Speaker 1').name, 'Ruth')
 })
+
+test('naming: a tick taken back gives back the automatic sample of its own label only, while another label keeps its tick', { timeout: 5000 }, () => {
+  const f = setup()
+  // One person split into two labels, both named Ruth, a clip ticked under each.
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth' })
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Ruth' })
+  const means = () => f.samplesOf('Ruth').filter((s) => s.start === undefined).map((s) => s.label).sort()
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: true }).ok, true)
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 6, on: true }).ok, true)
+  assert.deepEqual(means(), [])
+  // Speaker 1's tick taken back: Speaker 1 has no tick now and gets its mean back, though Ruth still has a tick
+  // (under Speaker 3, whose mean stays out).
+  assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: false }).ok, true)
+  assert.deepEqual(means(), ['Speaker 1'])
+})
