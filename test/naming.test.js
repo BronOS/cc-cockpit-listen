@@ -505,3 +505,18 @@ test('naming: a tick taken back gives back the automatic sample of its own label
   assert.equal(N.tick(f.dir, { ...f.o(), index: 1, on: false }).ok, true)
   assert.deepEqual(means(), ['Speaker 1'])
 })
+
+test('naming: an op asked for its snapshot also gives the rev from before it, read under its locks', { timeout: 5000 }, () => {
+  const f = setup()
+  N.confirm(f.dir, { ...f.o(), label: 'Speaker 2', name: 'Lena' })
+  const o = { voicesFile: f.voicesFile }
+  const before = N.rev(f.dir, o)
+  const r = N.confirm(f.dir, { ...f.o(), label: 'Speaker 1', name: 'Ruth', snap: true })
+  assert.equal(r.ok, true)
+  assert.equal(r.revBefore, before)
+  assert.notEqual(r.rev, before)
+  assert.equal(r.rev, N.rev(f.dir, o))
+  // Only with the snapshot, and never on a refusal.
+  assert.equal(N.confirm(f.dir, { ...f.o(), label: 'Speaker 3', name: 'Tomas' }).revBefore, undefined)
+  assert.equal(N.confirm(f.dir, { ...f.o({ pass: 'ffffffffffffffff' }), label: 'Speaker 3', name: 'Sam', snap: true }).revBefore, undefined)
+})
