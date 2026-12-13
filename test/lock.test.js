@@ -22,7 +22,7 @@ test('lock: a second holder of a meeting\'s edit lock is refused as busy, and th
     return 'outer'
   })
   assert.equal(r, 'outer')
-  assert.deepEqual(inner, { ok: false, busy: true, message: K.BUSY_TEXT })
+  assert.deepEqual(inner, { ok: false, busy: true, reason: 'busy', message: K.BUSY_TEXT })
   assert.equal(K.withEdit(home, dir, () => 'again'), 'again')
   // Another meeting's lock is another lock.
   K.withEdit(home, dir, () => assert.equal(K.withEdit(home, path.join(home, 'other'), () => 'free'), 'free'))
@@ -102,4 +102,66 @@ test('lock: one pass per meeting: a second take is refused, touch keeps it, rele
   fs.utimesSync(p, old, old)
   assert.equal(K.passRunning(home, '/m'), false)
   assert.ok(K.takePass(home, '/m'))
+})
+
+test('lock: two hosts that both find a lock stale cannot both take it, whatever lands in between', { timeout: 5000 }, () => {
+  const F = require('../lib/files')
+  const home = tmp()
+  const p = K.lockPath(home, 'edit', '/m')
+  const dead = F.takeLock(p, 1000, 'dead')
+  assert.ok(dead)
+  const later = Date.now() + 5000 // the first lock is stale by then
+  let b = null
+  let c = null
+  // A reads the lock as stale; meanwhile B takes it over, and C tries while A acts.
+  const a = F.takeLock(p, 1000, 'a', later, {
+    afterRead: () => {
+      b = F.takeLock(p, 1000, 'b', later)
+    },
+    afterMove: () => {
+      c = F.takeLock(p, 1000, 'c', later)
+    },
+  })
+  const holders = [a, b, c].filter(Boolean)
+  assert.equal(holders.length, 1, 'one holder')
+  assert.equal(F.lockHolder(p, 1000).id, holders[0])
+  // Nobody else gets it while it is fresh; release frees it and leaves nothing behind.
+  assert.equal(F.takeLock(p, 1000, 'd'), null)
+  F.releaseLock(p, holders[0])
+  assert.equal(F.lockHolder(p, 1000), null)
+  assert.deepEqual(fs.readdirSync(path.dirname(p)), [])
+  const e = F.takeLock(p, 1000, 'e')
+  assert.ok(e)
+  assert.ok(F.touchLock(p, e))
+  F.releaseLock(p, e)
+})
+
+test('lock: a superseded holder can neither touch nor release the new holder\'s lock', { timeout: 5000 }, () => {
+  const F = require('../lib/files')
+  const home = tmp()
+  const p = K.lockPath(home, 'pass', '/m')
+  const old = F.takeLock(p, 1000, 'old')
+  const now = F.takeLock(p, 1000, 'new', Date.now() + 5000)
+  assert.ok(now)
+  assert.equal(F.touchLock(p, old), false)
+  F.releaseLock(p, old)
+  assert.equal(F.lockHolder(p, 1000).id, now)
+  F.releaseLock(p, now)
+})
+
+test('lock: one meeting is one lock through a symlink or another case of its path', { timeout: 5000 }, () => {
+  const home = tmp()
+  const real = path.join(home, 'Meetings', '2026-12-04_093015')
+  fs.mkdirSync(real, { recursive: true })
+  const link = path.join(home, 'link')
+  fs.symlinkSync(path.join(home, 'Meetings'), link)
+  const viaLink = path.join(link, '2026-12-04_093015')
+  assert.equal(K.lockPath(home, 'edit', viaLink), K.lockPath(home, 'edit', real))
+  const inner = K.withEdit(home, real, () => K.withEdit(home, viaLink, () => 'never'))
+  assert.equal(inner.busy, true)
+  // A case-insensitive volume (the Mac's default) names one folder in any case.
+  const upper = path.join(home, 'MEETINGS', '2026-12-04_093015')
+  if (fs.existsSync(upper)) assert.equal(K.lockPath(home, 'edit', upper), K.lockPath(home, 'edit', real))
+  // A folder that does not exist yet still has a lock path.
+  assert.match(K.lockPath(home, 'voices', path.join(home, 'none')), /voices-[0-9a-f]{16}\.lock$/)
 })
