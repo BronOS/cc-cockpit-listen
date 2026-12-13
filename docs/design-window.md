@@ -184,8 +184,8 @@ the whole blob shipped (seconds for 4 h, per copy); 25 MB per view. Web Audio: o
 
 - **In the meeting**: words, names, topic titles; every word typed must appear (case and accents folded); hits
   highlighted (CSS custom highlights), counted, ticked on the scrubber; Enter / Shift+Enter step; ✕ clears (Esc closes
-  the window). No hits: "No line has all of: budget quote". Search hides nothing, so with a query on the view does not
-  follow; the speaker filter folds other lines into "· 6 lines ·" separators.
+  the window). No hits: "No line has all of: budget quote". Search hides nothing; typing a query stops following, and
+  the next play (a line click included) follows again, query or not (clearing the query does not); the speaker filter folds other lines into "· 6 lines ·" separators.
 - **Across meetings** (the panel): the host reads each meeting's `transcript.json` (or `live.jsonl`) and
   `analysis.json` (title, topics, actions), cached by (path, mtime, size), the query debounced 300 ms, yielding between
   files; not capped by the meetings list's 200. Results grouped by meeting (date, Claude's title, names, hit count),
