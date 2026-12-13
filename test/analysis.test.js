@@ -403,3 +403,66 @@ test('analysis: read: a stale analysis stays, marked; the file is untrusted and 
   assert.equal(AN.read(f.dir, f.pass), null)
   assert.equal(AN.read(path.join(f.root, 'nowhere'), f.pass), null)
 })
+
+test('analysis: Cancel while waiting for another window\'s edit lock writes nothing', { timeout: 10000 }, async () => {
+  const F = require('../lib/files')
+  const f = setup()
+  const lock = K.lockPath(f.home, 'edit', f.dir)
+  const held = F.takeLock(lock, K.EDIT_STALE_MS, 'other window')
+  const ac = new AbortController()
+  const p = runWith(f, () => ({ out: envelope(GOOD()) }), { signal: ac.signal })
+  await new Promise((res) => setTimeout(res, 300))
+  ac.abort()
+  await new Promise((res) => setTimeout(res, 50))
+  F.releaseLock(lock, held)
+  const { r } = await p
+  assert.deepEqual([r.ok, r.canceled], [false, true])
+  assert.equal(f.has('analysis.json'), false)
+  assert.equal(f.has('summary.md'), false)
+})
+
+test('analysis: summary.md carries no HTML, images or links from the answer', { timeout: 5000 }, async () => {
+  const f = setup()
+  const g = GOOD()
+  g.title = 'Status <img src=x onerror=alert(1)>'
+  g.summary = 'See ![pixel](https://example.invalid/p.png) and [the doc](https://example.invalid/d) <b>now</b>.'
+  g.extra = [{ title: 'Links [x](https://example.invalid)', markdown: '<script>1</script>\n![a](b)' }]
+  g.actions[0].text = 'Open [this](https://example.invalid)'
+  const { r } = await runWith(f, () => ({ out: envelope(g) }))
+  assert.equal(r.ok, true)
+  const md = f.read('summary.md').split('\n').slice(1).join('\n')
+  assert.doesNotMatch(md, /</)
+  assert.doesNotMatch(md, /!\[/)
+  assert.doesNotMatch(md, /\]\(/)
+  assert.match(md, /pixel/)
+  // analysis.json keeps the text as Claude wrote it (the page shows it as text).
+  assert.match(f.read('analysis.json'), /<b>now<\/b>/)
+})
+
+test('analysis: read drops an item whose line is not a line of the transcript', { timeout: 5000 }, async () => {
+  const f = setup()
+  const { r } = await runWith(f, () => ({ out: envelope(GOOD()) }))
+  assert.equal(r.ok, true)
+  const a = JSON.parse(f.read('analysis.json'))
+  a.topics.push({ t: 1, line: 1e9, title: 'Far away' })
+  a.decisions.push({ t: 1, line: ROWS.length, title: 'x', text: 'One past the end' })
+  a.actions.push({ t: 1, line: 3.5, text: 'Not an index', who: null, due: '' })
+  fs.writeFileSync(path.join(f.dir, 'analysis.json'), JSON.stringify(a))
+  const back = AN.read(f.dir, f.pass).analysis
+  assert.deepEqual(back.topics.map((x) => x.title), ['Updates', 'The quote'])
+  assert.deepEqual(back.decisions.map((x) => x.text), ['Decide on the office move next week.'])
+  assert.deepEqual(back.actions.map((x) => x.text), ['Send the quote'])
+  // The caller may pass the line count it already has.
+  assert.deepEqual(AN.read(f.dir, f.pass, { lines: 3 }).analysis.decisions, [])
+})
+
+test('analysis: a flag counts only as a whole word in claude --help', { timeout: 5000 }, async () => {
+  AN._resetFlagCache()
+  const f = setup()
+  const processes = fakeProcesses(() => ({ out: envelope(GOOD()) }))
+  const help = HELP.replace('--effort <level>', '--effort-level <level>').replace('--tools <tools...>', '--toolset <x>')
+  const r = await AN.run({ home: f.home, dir: f.dir, processes, exec: fakeExec(help), bin: 'claude-old', settings: SETTINGS })
+  assert.equal(r.ok, false)
+  assert.match(r.message, /--tools, --effort/)
+  assert.equal(processes.calls.length, 0)
+})
