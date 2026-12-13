@@ -8,6 +8,7 @@ const nodeTest = require('node:test')
 const test = (name, fn) => nodeTest(name, { timeout: 10000 }, fn)
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { createListen } = require('../host')
 const I = require('../lib/install')
@@ -41,6 +42,7 @@ function setup(o = {}) {
   const meetings = o.meetings || path.join(tmp(), 'Meetings')
   if (o.installed !== false) fakeInstall(home)
   const f = fakeCtx({ appDataDir: home, projectDir: o.projectDir || tmp(), serverMode: o.serverMode, settings: { meetingsFolder: meetings }, shared: o.shared, exec: o.exec || recorderExec(home), processes: o.processes })
+  if (o.logs) f.ctx.log = { info: (s) => o.logs.push(s), warn: (s) => o.logs.push(s), error: (s) => o.logs.push(s) }
   const h = createListen(f.ctx, { env: MAC, tickMs: 1e9, startWaitMs: 2000, cliStartWaitMs: 2000, startPollMs: 5, claudeBin: '/fake/bin/claude', ...(o.deps || {}) })
   hosts.push(h)
   return { ...f, h, home, meetings }
@@ -459,12 +461,86 @@ test('host: claude is found on the absolute PATH entries only, else plain claude
     const f = setup({ deps: { AN, claudeBin: undefined, pathEnv } })
     meeting(path.join(f.meetings, '2026-12-02_090000'), 3)
     await f.panel({ type: 'prepare', name: '2026-12-02_090000' }, 'desktop', 'owner')
-    await until(() => AN.calls.length === 1 && !f.h.passes.size)
-    return AN.calls[0].bin
+    await settle()
+    await until(() => !f.h.passes.size)
+    return AN.calls.length ? AN.calls[0].bin : f.postsTo('desktop').pop().text
   }
   assert.equal(await binOf(`${rel}${path.delimiter}${bin}`), path.join(bin, 'claude'))
-  assert.equal(await binOf(rel), 'claude', 'a relative entry is never searched')
-  assert.equal(await binOf(''), 'claude')
+  // A relative entry would resolve against the folder the host runs in (the project's): never searched, and with no
+  // absolute entry holding claude, no run at all (never a bare `claude` for the system to find).
+  assert.equal(await binOf(rel), 'Claude Code was not found on your login PATH.')
+  assert.equal(await binOf(''), 'Claude Code was not found on your login PATH.')
+})
+
+test('host: the naming files are written under their locks: the plugin home on every call', async () => {
+  const N0 = require('../lib/naming')
+  const calls = []
+  const spy = (k) => (...a) => (calls.push([k, a]), N0[k](...a))
+  const N = { ...N0, afterPass: spy('afterPass'), suggest: spy('suggest'), forgetPerson: spy('forgetPerson'), forgetAll: spy('forgetAll') }
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 4) }))
+  const f = setup({ processes: procs, deps: { N } })
+  f.ctx.settings.project.recogniseVoices = true
+  const name = '2026-12-01_100000'
+  const dir = path.join(f.meetings, name)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await until(() => calls.some(([k]) => k === 'afterPass'))
+  await f.ccc(['names', name, '-'], { stdin: JSON.stringify([{ label: 'Speaker 2', name: 'Lena', quote: 'Line 1 about the budget.', time: 12 }]) })
+  const pg = f.openPage()
+  await pg.send({ type: 'ready' })
+  await pg.send({ type: 'forgetPerson', person: 'Lena' })
+  await pg.send({ type: 'forgetVoices' })
+  const homeOf = (k) => {
+    const c = calls.find(([n]) => n === k)
+    assert.ok(c, k + ' was called')
+    return c[1][c[1].length - 1].home
+  }
+  for (const k of ['afterPass', 'suggest', 'forgetPerson', 'forgetAll']) assert.equal(homeOf(k), f.home, k)
+})
+
+test('host: no log line names a path', async () => {
+  const logs = []
+  const procs = fakeProcesses((argv) => ({ effect: () => meeting(argv[4], 12) }))
+  const f = setup({ logs, processes: procs, deps: { AN: fakeAnalysis({ runs: [(args) => (args.log(`pass failed: ENOENT: no such file, open '${os.homedir()}/x/analysis.json'`), { ok: false, message: 'no' })] }) } })
+  f.ctx.settings.project.recogniseVoices = true
+  const name = '2026-12-01_100000'
+  const dir = path.join(f.meetings, name)
+  writeState(dir, { state: 'stopped', heartbeatMs: 1 })
+  fs.writeFileSync(path.join(dir, 'them.wav'), 'RIFF')
+  await f.panel({ type: 'record' }, 'desktop', 'owner')
+  await f.panel({ type: 'stop' }, 'desktop', 'owner')
+  await f.panel({ type: 'transcribe', name }, 'desktop', 'owner')
+  await until(() => logs.some((l) => /^transcribed/.test(l)))
+  await f.panel({ type: 'prepare', name }, 'desktop', 'owner')
+  await until(() => !f.h.passes.size)
+  const pg = f.openPage()
+  await pg.send({ type: 'ready' })
+  await pg.send({ type: 'forgetVoices' })
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  assert.ok(logs.length >= 4, JSON.stringify(logs))
+  for (const l of logs) {
+    assert.ok(!l.includes(f.meetings) && !l.includes(f.home) && !l.includes(os.homedir()), l)
+    assert.doesNotMatch(l, /(^|[\s'"(=:])(\/|~\/)[^\s'"]*\//, l)
+  }
+})
+
+test('host: a new meetings folder closes the open windows; another setting leaves them', async () => {
+  const f = setup()
+  const name = '2026-12-02_090000'
+  meeting(path.join(f.meetings, name), 3)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  const ov = f.overlay.started[0]
+  f.settingsChanged({ autoPrepare: true })
+  assert.equal(ov.closed, false)
+  f.settingsChanged({ meetingsFolder: path.join(tmp(), 'Elsewhere') })
+  assert.equal(ov.closed, true)
+  await settle()
+  // The same name in the new folder opens a new window there.
+  meeting(path.join(f.ctx.settings.project.meetingsFolder, name), 3)
+  await f.panel({ type: 'open', name }, 'desktop', 'owner')
+  assert.equal(f.overlay.started.length, 2)
+  assert.equal(f.overlay.started[1].closed, false)
 })
 
 test('host: names proposed by ccc reach an open window as a delta', async () => {

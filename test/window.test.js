@@ -53,7 +53,6 @@ function fakeData(o = {}) {
     fixLine: (dir, op) => guard('fixLine', dir, op) || ((st.lines[op.index].fix = op.to === null ? null : 'moved'), ok({ line: op.index, tookBack: false })),
     tick: (dir, op) => guard('tick', dir, op) || (o.tickRefused ? { ok: false, reason: 'limit', message: 'Three clips per person at most: untick one first.' } : ok({ count: 1, warn: o.warn })),
     reject: (dir, op) => guard('reject', dir, op) || (st.rejected.push({ label: op.label, name: op.name }), ok()),
-    snapshot: () => ({ st: structuredClone(st), rev: String(rev) }),
     restore: (dir, snap, op) => {
       calls.push(['restore', dir, op])
       if (op.rev !== String(rev)) return { ok: false, stale: true, message: 'Changed since.' }
@@ -66,6 +65,17 @@ function fakeData(o = {}) {
       st.pass = p
     },
   }
+  // The snapshot an Undo restores is the op's own, taken under the op's lock (o.snap): there is no separate call.
+  const snapshotNow = () => ({ st: structuredClone(st), rev: String(rev) })
+  for (const k of ['confirm', 'forget', 'fixLine', 'reject', 'tick']) {
+    const fn = N[k]
+    N[k] = (dir, op) => {
+      const snap = op && op.snap === true ? snapshotNow() : undefined
+      const r = fn(dir, op)
+      return r && r.ok && snap ? { ...r, snap } : r
+    }
+  }
+
   const audio = { ok: true, rate: 16000, seconds: 120, parts: 12, gain: 1.5 }
   const Aud = {
     info: () => (o.noAudio ? { ok: false, message: 'no audio' } : audio),
