@@ -1,7 +1,9 @@
 'use strict'
 // The pages' decisions (panels/listen/logic.js, settings/logic.js), DOM-free.
 
-const test = require('node:test')
+const nodeTest = require('node:test')
+// Every test has a time cap, so a red test fails in seconds.
+const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn)
 const assert = require('node:assert/strict')
 const P = require('../panels/listen/logic')
 const S = require('../settings/logic')
@@ -37,9 +39,12 @@ test('panel: warnings, the recording line, meeting rows and their actions', () =
   assert.equal(P.meetingMeta({ seconds: 2530, transcript: true }), '42:10 · transcript')
   assert.equal(P.meetingMeta({ seconds: 10, draft: true, state: 'failed' }), '0:10 · live draft only · the recording failed')
   assert.equal(P.meetingMeta({ live: true, audio: true }), 'recording now · no transcript')
-  assert.deepEqual(P.meetingActions({ transcript: true, draft: true, audio: true }), ['view', 'ask', 'retranscribe', 'reveal', 'trash'])
-  assert.deepEqual(P.meetingActions({ draft: true, audio: true }, { remote: true }), ['view', 'transcribe', 'trash'])
-  assert.deepEqual(P.meetingActions({ draft: true, audio: true }, { busy: true }), ['view', 'reveal', 'trash'])
+  assert.deepEqual(P.meetingActions({ transcript: true, draft: true, audio: true }), ['prepare', 'retranscribe', 'reveal', 'trash'])
+  assert.deepEqual(P.meetingActions({ transcript: true, audio: true, prepared: 'done' }), ['retranscribe', 'reveal', 'trash'], 'a done analysis is prepared again from the window')
+  assert.deepEqual(P.meetingActions({ transcript: true, prepared: 'running' }), ['reveal', 'trash'])
+  assert.deepEqual(P.meetingActions({ transcript: true, prepared: 'stale' })[0], 'prepare')
+  assert.deepEqual(P.meetingActions({ draft: true, audio: true }, { remote: true }), ['transcribe', 'trash'])
+  assert.deepEqual(P.meetingActions({ draft: true, audio: true }, { busy: true }), ['reveal', 'trash'])
   assert.deepEqual(P.meetingActions({ audio: true, live: true }), ['reveal'])
   assert.deepEqual(P.meetingActions({ audio: true, transcribing: true }), ['reveal'])
   assert.equal(P.atBottom(100, 200, 310), true)
@@ -93,45 +98,6 @@ test('trash: the trash command when it moved the folder; else a rename into ~/.T
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-test('panel: speaker rows, their source, the names a rename offers, a typed name checked', () => {
-  const sp = {
-    labels: [
-      { label: 'Speaker 1', name: 'Sam', source: 'voice', match: 0.861, split: { Tomas: 2 }, suggestions: [{ name: 'sam', quote: 'q', time: 3 }] },
-      { label: 'Speaker 4', name: null, source: null, split: {}, suggestions: [{ name: 'Lena', quote: 'Lena, anything from you?', time: 76 }] },
-      { label: 'Speaker 5', name: 'Ruth', source: 'confirmed', split: {}, suggestions: [{ name: 'Olga', quote: 'x', time: 1 }] },
-      { label: 'Speaker 6', name: null, source: 'cleared', split: {}, suggestions: [] },
-    ],
-    known: ['Tomas', 'Sam'],
-    recognise: true,
-    measured: true,
-  }
-  const rows = P.speakerRows(sp)
-  assert.deepEqual(rows.map((r) => r.title), ['Speaker 1 · Sam', 'Speaker 4', 'Speaker 5 · Ruth', 'Speaker 6'])
-  assert.deepEqual(rows.map((r) => r.meta), ['recognised by voice 0.86 · 2 lines by voice to Tomas', 'not recognised', 'named by you', 'name forgotten'])
-  assert.deepEqual(rows.map((r) => [r.confirm, r.forget]), [[true, true], [false, false], [false, true], [false, false]])
-  assert.deepEqual(rows[0].suggestions, [], 'a proposal of the name it has already is not shown')
-  assert.deepEqual(rows[1].suggestions, [{ name: 'Lena', quote: 'Lena, anything from you?', stamp: '[1:16]' }])
-  assert.deepEqual(rows[2].suggestions, [], 'a confirmed label shows no proposals')
-  assert.equal(P.speakerSource({ source: null, split: {} }, { recognise: false }), 'not named')
-  assert.deepEqual(P.nameChoices(sp, 'Speaker 4'), ['Tomas', 'Sam', 'Lena'])
-  assert.deepEqual(P.nameChoices(sp, 'Speaker 1'), ['Tomas', 'Sam'], 'one per person, known names first')
-  // This was…: the other labels with their names, then known names not on a label; nothing for a Me line.
-  assert.deepEqual(
-    P.moveChoices({ labels: [{ label: 'Speaker 1', name: 'Sam' }, { label: 'Speaker 4', name: null }], known: ['Sam', 'Tomas'] }, { label: 'Speaker 1', fix: null }).map((c) => [c.text, c.to]),
-    [['Speaker 4', { label: 'Speaker 4' }], ['Tomas', { name: 'Tomas' }]]
-  )
-  assert.equal(P.moveChoices({ labels: [{ label: 'Speaker 1' }], known: [] }, { label: 'Speaker 1', fix: 'moved' })[0].text, 'Speaker 1', 'a moved line may go back to its label')
-  assert.deepEqual(P.moveChoices({ labels: [{ label: 'Speaker 1' }], known: ['Sam'] }, { label: 'Me' }), [])
-  assert.equal(P.headerText('# Meeting transcript\n\nStarted: x\nSpeakers: Me\n\n[00:01] **Me:** Hi\n'), '# Meeting transcript\n\nStarted: x\nSpeakers: Me')
-  assert.equal(P.nameError(' Lena '), null)
-  for (const bad of ['', '  ', 'Me', 'Speaker 2', 'x'.repeat(61)]) assert.ok(P.nameError(bad), bad)
-  assert.match(P.speakersNote({ recognise: false }), /off for this project/)
-  assert.match(P.speakersNote({ recognise: true, measured: false }), /no voiceprints/)
-  assert.match(P.speakersNote({ recognise: true, measured: true, modelChanged: true }), /another voice model/)
-  assert.match(P.speakersNote({ recognise: true, measured: true }), /keeps that speaker's voice/)
-  assert.deepEqual(P.speakerRows(null), [])
-})
-
 test('settings: the Known voices group in each state', () => {
   assert.equal(S.voicesView(null).mode, 'loading')
   assert.deepEqual(S.voicesView({ error: 'No folder' }), { mode: 'error', text: 'No folder', forgetAll: false })
@@ -148,20 +114,45 @@ test('settings: the Known voices group in each state', () => {
   assert.equal(ppl.forgetAll, true)
 })
 
-test('viewer lines: gone and the note after a line; base64 samples decoded', () => {
-  const L = P
-  const sp = { labels: [{ label: 'Speaker 1', name: 'Sam' }, { label: 'Speaker 2', name: null }] }
-  const echo = { as: 'Speaker 1', match: 0.8 }
-  assert.equal(L.lineGone({ fix: 'echo' }), true)
-  assert.equal(L.lineGone({ echo }), true)
-  assert.equal(L.lineGone({ echo, fix: 'me' }), false)
-  assert.equal(L.lineGone({ fix: 'moved' }), false)
-  assert.equal(L.lineNote(sp, { echo }), 'left out: the voice of Sam, 0.80, heard by your microphone')
-  assert.equal(L.lineNote(sp, { echo: { as: 'Speaker 2', match: 0.5 }, fix: 'me' }), 'kept as yours; the voice sounded like Speaker 2')
-  assert.equal(L.lineNote(sp, { fix: 'echo' }), 'removed: the call\'s echo')
-  assert.equal(L.lineNote(sp, {}), '')
-  const b = Buffer.alloc(6)
-  ;[0, -32768, 32767].forEach((v, i) => b.writeInt16LE(v, i * 2))
-  assert.deepEqual(Array.from(L.pcm16(b.toString('base64'))), [0, -32768, 32767])
-  assert.equal(L.pcm16('%%%').length, 0)
+
+test('pages: no ask: the panel has no Ask Claude and no viewer (the meeting window took them)', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const src = ['index.js', 'logic.js', 'index.html'].map((f) => fs.readFileSync(path.join(__dirname, '..', 'panels', 'listen', f), 'utf8')).join('\n')
+  assert.ok(!/Ask Claude/.test(src))
+  assert.ok(!/type: 'ask'|'ask'/.test(src))
+  assert.ok(!/View transcript|#viewer|speakersBox|audioPart/.test(src))
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(src), 'no markup writes')
+  assert.equal(P.ACTION_LABELS.ask, undefined)
+})
+
+test('panel: a meeting row: Claude\'s title, the chip, the names with a suggestion marked, the notes sent', () => {
+  assert.equal(P.meetingTitle({ date: 'Fri 11 Dec 09:30', title: '  Quarter planning ' }), 'Quarter planning')
+  assert.equal(P.meetingTitle({ date: 'Fri 11 Dec 09:30', title: '' }), 'Fri 11 Dec 09:30')
+  assert.deepEqual(P.meetingChip({ transcript: true, prepared: 'done' }), ['Prepared', 'ok'])
+  assert.deepEqual(P.meetingChip({ transcript: true, prepared: 'stale' }), ['Prepared earlier', ''])
+  assert.deepEqual(P.meetingChip({ transcript: true, prepared: 'running' }), ['Preparing…', ''])
+  assert.deepEqual(P.meetingChip({ transcript: true }), ['Not prepared', ''])
+  assert.deepEqual(P.meetingChip({ draft: true }), ['Draft only', ''])
+  assert.deepEqual(P.meetingChip({ live: true, transcript: true }), ['Recording', ''])
+  assert.equal(P.namesText({ names: [{ name: 'Sam' }, { name: 'Lena', suggested: true }, { name: '' }, null, { name: 'Ruth', suggested: false }] }), 'Sam, Lena?, Ruth')
+  assert.equal(P.namesText({}), '')
+  const at = new Date(2026, 11, 11, 10, 2).getTime()
+  assert.equal(P.notesSentText({ notesSent: { count: 2, at } }), '2 notes sent to Claude · 10:02')
+  assert.equal(P.notesSentText({ notesSent: { count: 1, at } }), '1 note sent to Claude · 10:02')
+  assert.equal(P.notesSentText({ notesSent: { count: 0, at } }), '')
+  assert.equal(P.notesSentText({}), '')
+})
+
+test('panel: search hits: marks cut the text, a hit row opens the window at its line with the query', () => {
+  assert.deepEqual(P.markParts('the budget and the invoices', [[19, 27], [4, 10]]), [
+    { text: 'the ', mark: false }, { text: 'budget', mark: true }, { text: ' and the ', mark: false }, { text: 'invoices', mark: true },
+  ])
+  assert.deepEqual(P.markParts('abc', [[1, 99], [0, 2]]), [{ text: 'ab', mark: true }, { text: 'c', mark: true }])
+  assert.deepEqual(P.markParts('abc', 'junk'), [{ text: 'abc', mark: false }])
+  assert.deepEqual(P.markParts('abc', [[2, 1], ['x', 2]]), [{ text: 'abc', mark: false }])
+  assert.equal(P.noHitsText(' budget quote '), 'No meeting has all of: budget quote')
+  const hit = { meeting: '2026-12-11_093000', count: 3 }
+  assert.deepEqual(P.openMessage(hit, { i: 42, t: 75 }, 'invoices'), { type: 'open', name: '2026-12-11_093000', index: 42, query: 'invoices' })
+  assert.deepEqual(P.openMessage(hit, null, 'x'.repeat(300)), { type: 'open', name: '2026-12-11_093000', query: 'x'.repeat(200) })
 })

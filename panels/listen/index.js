@@ -1,19 +1,25 @@
 // The Listen panel. Everything shown comes from the host's messages; every string goes in through textContent,
-// never as markup (live lines and transcripts are other people's words, file contents and recorder output).
-// The host checks every action (who, which view, which meeting); the page only asks.
+// never as markup (live lines, titles, names and search snippets are other people's words, file contents and
+// recorder output). The host checks every action (who, which view, which meeting); the page only asks.
+//
+// A meeting opens in its own window (the meeting overlay): the panel keeps Record, Stop, the levels, the live lines
+// and the meetings list, with Claude's title and the speakers' names per meeting, Prepare with Claude, and a search
+// across every meeting of the folder.
 //
 // Host messages: state { serverMode, unsupported, installed, folder, rec, starting, transcribing, lastError },
-// lines { reset, lines }, meetings { list }, text { name, date, kind, text, truncated, speakers }, notice { text,
+// lines { reset, lines }, meetings { list } (each { name, date, seconds, state, transcript, draft, audio, live,
+// transcribing, title, names: [{ name, suggested }], prepared, notesSent: { count, at } }), hits { seq, hits } (the
+// search's answer: [{ meeting, date, title, names, count, rows: [{ i, t, speaker, text, marks }] }]), notice { text,
 // error }, diagnostics { text }, guest.
-// Page messages: hello, record, stop, meetings, view { name }, ask { name }, reveal { name }, transcribe { name },
-// diagnostics (answered with diagnostics { text }), confirm { name, label, person } (Confirm a proposal or a voice
-// match, Rename), forget { name, label } (Forget this name), fixLine { name, index, text, to }, play { name, id,
-// start, end } (answered with audio { id, part, parts, rate, data } or audio { id, error }).
+// Page messages: hello, record, stop, meetings, open { name, index?, query? }, prepare { name }, search { seq, q },
+// reveal { name }, transcribe { name }, trash { name }, diagnostics.
 ;(function () {
   'use strict'
   const L = globalThis.ListenLogic
   const $ = (id) => document.getElementById(id)
-  const page = { st: null, guest: false, lines: [], meetings: [], viewing: null, stick: true, mode: null, topKey: null, listJson: null, renaming: null, fixing: null }
+  const page = { st: null, guest: false, lines: [], meetings: [], stick: true, mode: null, topKey: null, listJson: null, q: '', seq: 0, hits: null }
+  const SEARCH_MS = 300 // the query is sent this long after the last key
+  const SHOWN_ROWS = 5 // hit rows shown under each meeting
   const MAX_LINES = 1000
 
   function el(tag, attrs, ...children) {
@@ -48,7 +54,7 @@
 
   function render() {
     const view = L.mainView(page.st, page.guest)
-    const mode = view === 'ready' ? (page.viewing ? 'viewer' : 'ready') : view
+    const mode = view
     if (mode !== page.mode) {
       page.mode = mode
       page.topKey = null
@@ -60,7 +66,6 @@
       else if (mode === 'server') main.appendChild(empty('Listen records on the desktop app only: in server mode the microphone would be the server\'s.'))
       else if (mode === 'unsupported') main.appendChild(empty(page.st.unsupported))
       else if (mode === 'install') main.appendChild(el('div', { class: 'cc-empty', id: 'install' }))
-      else if (mode === 'viewer') buildViewer(main)
       else buildReady(main)
     }
     if (mode === 'ready') patchReady()
@@ -95,7 +100,7 @@
 
   function buildReady(main) {
     main.appendChild(el('div', { class: 'top', id: 'top' }))
-    main.appendChild(el('div', { class: 'section' }, el('span', { class: 'grow', text: 'Live transcript' })))
+    main.appendChild(el('div', { class: 'section', id: 'liveHead' }, el('span', { class: 'grow', text: 'Live transcript' })))
     const lines = el('div', { id: 'lines', 'aria-live': 'off' })
     lines.addEventListener('scroll', () => (page.stick = L.atBottom(lines.scrollTop, lines.clientHeight, lines.scrollHeight)))
     main.appendChild(lines)
@@ -104,6 +109,10 @@
     page.stick = true
     main.appendChild(el('div', { id: 'transcribing', class: 'small', style: 'padding: 0 var(--cc-space-3)' }))
     main.appendChild(el('div', { class: 'section' }, el('span', { class: 'grow', text: 'Meetings' }), button('Refresh', () => post({ type: 'meetings' }), 'cc-ghost', 'Read the meetings folder again')))
+    const q = el('input', { type: 'search', id: 'gq', placeholder: 'Search all meetings: a word, a name, a topic', 'aria-label': 'Search all meetings', maxlength: '200' })
+    q.value = page.q
+    q.addEventListener('input', () => search(q.value))
+    main.appendChild(el('div', { class: 'gsearch' }, q))
     main.appendChild(el('div', { id: 'meetings' }))
     // Diagnostics (the same text as `ccc listen status`), asked for when opened, for the person to paste back.
     const diag = el('details', { class: 'cc-group' }, el('summary', { class: 'cc-group-title', text: 'Diagnostics' }), el('pre', { id: 'diag', class: 'small', style: 'margin: 0; padding: 0 var(--cc-space-3) var(--cc-space-2); white-space: pre-wrap; user-select: text' }))
@@ -182,6 +191,7 @@
     const le = $('lastError')
     if (le) le.replaceChildren(...(st.lastError ? [el('div', { class: 'cc-error-line', text: st.lastError })] : []))
     const tr = $('transcribing')
+    liveShown()
     tr.replaceChildren(...(st.transcribing || []).map((t) => el('div', {}, el('span', { class: 'cc-spinner', style: 'width:10px;height:10px;margin-right:6px' }), 'Transcribing ' + t.name + ': ' + t.step)))
     drawMeetings()
   }
@@ -202,13 +212,25 @@
     for (const l of add) box.appendChild(lineEl(l))
     while (box.childElementCount > MAX_LINES) box.firstElementChild.remove()
     if (page.stick) box.scrollTop = box.scrollHeight
+    liveShown()
   }
 
-  // ---- past meetings ----
+  // The live lines take room only while recording or when a recording left lines: the meetings get it otherwise.
+  function liveShown() {
+    const hide = !(page.st && page.st.rec) && !page.lines.length
+    for (const id of ['liveHead', 'lines']) {
+      const e = $(id)
+      if (e) e.hidden = hide
+    }
+  }
+
+
+  // ---- past meetings: a click opens the meeting window ----
 
   function drawMeetings() {
     const box = $('meetings')
     if (!box) return
+    if (page.q.trim()) return drawHits()
     const busy = !!(page.st && page.st.transcribing && page.st.transcribing.length)
     const json = JSON.stringify([page.meetings, busy, ccPanel.view.remote])
     if (json === page.listJson) return
@@ -220,8 +242,16 @@
     const list = el('ul', { class: 'cc-list' })
     for (const m of page.meetings) {
       const acts = L.meetingActions(m, { remote: ccPanel.view.remote, busy })
-      list.appendChild(el('li', { class: 'cc-row', tabindex: '0' }, el('div', { class: 'cc-row-main' }, el('span', { class: 'cc-row-title', text: m.date }), el('span', { class: 'cc-row-meta', text: L.meetingMeta(m) }))))
-      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => (a === 'trash' ? trashButton(m) : button(L.ACTION_LABELS[a], () => act(a, m), a === 'ask' ? '' : 'cc-ghost')))))
+      const chip = L.meetingChip(m)
+      const names = L.namesText(m)
+      const sent = L.notesSentText(m)
+      const openable = !!(m.transcript || m.draft)
+      list.appendChild(el('li', { class: 'cc-row mrow' + (openable ? ' open' : ''), tabindex: openable ? '0' : null, role: openable ? 'button' : null, title: openable ? 'Open this meeting' : null, on: openable ? { click: () => open(m.name), keydown: (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open(m.name)) } : null },
+        el('div', { class: 'cc-row-main' },
+          el('span', { class: 'mtitle' }, el('span', { class: 'cc-row-title', text: L.meetingTitle(m) }), el('span', { class: 'chip ' + chip[1], text: chip[0] })),
+          el('span', { class: 'cc-row-meta', text: [m.title ? m.date : null, L.meetingMeta(m), names || null].filter(Boolean).join(' · ') }),
+          sent ? el('span', { class: 'sent', text: sent }) : null)))
+      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => (a === 'trash' ? trashButton(m) : button(L.ACTION_LABELS[a], () => act(a, m), 'cc-ghost')))))
     }
     box.replaceChildren(list)
   }
@@ -249,194 +279,52 @@
   }
 
   function act(a, m) {
-    if (a === 'view') {
-      page.viewing = { name: m.name, date: m.date, loading: true }
-      render()
-    }
     post({ type: a === 'retranscribe' ? 'transcribe' : a, name: m.name })
   }
 
-  // ---- the transcript viewer ----
-
-  function buildViewer(main) {
-    const v = page.viewing
-    const head = el('div', { class: 'section' }, button('Back', () => (stopAudio(true), (page.viewing = null), (page.renaming = null), render()), 'cc-ghost', 'Back to the meetings'), el('span', { class: 'grow', text: (v.kind === 'draft' ? 'Live draft · ' : 'Transcript · ') + v.date }))
-    if (v.kind === 'transcript') head.appendChild(button('Ask Claude', () => post({ type: 'ask', name: v.name }), '', 'Open a Claude tab that summarises this meeting into notes.md'))
-    main.appendChild(head)
-    if (v.loading) return main.appendChild(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner' })))
-    if (v.truncated) main.appendChild(el('div', { class: 'small', style: 'padding: 0 var(--cc-space-3)', text: 'Only the beginning is shown here; the whole file is in the meeting\'s folder.' }))
-    if (v.kind === 'transcript' && v.speakers && v.speakers.labels && v.speakers.labels.length) main.appendChild(speakersBox(v))
-    if (v.kind === 'transcript' && v.speakers && Array.isArray(v.speakers.lines) && v.speakers.lines.length) return main.appendChild(linesView(v))
-    main.appendChild(el('pre', { id: 'viewer', text: v.text || '(empty)' }))
+  function open(name, extra) {
+    post(Object.assign({ type: 'open', name }, extra || {}))
   }
 
-  // ---- the transcript's lines, each one fixable: Not me (the call's echo), This was…, Undo ----
+  // ---- search across meetings: the host searches (words, names, topics, actions); the page asks and draws ----
 
-  function linesView(v) {
-    const box = el('div', { id: 'viewer', class: 'fixable' })
-    const head = L.headerText(v.text)
-    if (head) box.appendChild(el('div', { class: 'head', text: head }))
-    for (const l of v.speakers.lines) {
-      const me = l.label === 'Me'
-      const note = L.lineNote(v.speakers, l)
-      const playing = audio.line === l.i && audio.name === v.name
-      const row = el(
-        'p',
-        { class: L.lineGone(l) ? 'gone' : null },
-        el('span', { class: 't', text: L.stamp(l.start) }),
-        el('span', { class: 's' + (me ? ' me' : ''), text: l.speaker + ':' }),
-        l.text,
-        note ? el('span', { class: 'small', text: ' (' + note + ')' }) : null,
-        v.speakers.audio && typeof l.end === 'number'
-          ? el('button', { type: 'button', class: 'cc-ghost fix' + (playing ? ' on' : ''), title: playing ? 'Stop' : 'Play this moment of the recording', 'aria-label': (playing ? 'Stop playing' : 'Play') + ' the line at ' + L.stamp(l.start), on: { click: () => (playing ? stopAudio() : play(v, l)) } }, playing ? '■' : '▶')
-          : null,
-        l.label ? el('button', { type: 'button', class: 'cc-ghost fix', title: 'Fix this line', 'aria-label': 'Fix the line at ' + L.stamp(l.start), on: { click: () => ((page.fixing = page.fixing === l.i ? null : l.i), rebuild()) } }, '⋯') : null
-      )
-      box.appendChild(row)
-      if (page.fixing === l.i) box.appendChild(fixActs(v, l))
+  let searchTimer = null
+  function search(text) {
+    page.q = String(text || '').slice(0, 200)
+    clearTimeout(searchTimer)
+    if (!page.q.trim()) {
+      page.hits = null
+      page.listJson = null
+      return drawMeetings()
     }
-    return box
+    searchTimer = setTimeout(() => {
+      page.seq++
+      post({ type: 'search', seq: page.seq, q: page.q })
+    }, SEARCH_MS)
   }
 
-  function fixActs(v, l) {
-    const fix = (to) => send({ type: 'fixLine', name: v.name, index: l.i, text: l.text, to })
-    const acts = []
-    if (l.fix) acts.push(button('Undo', () => fix(null), 'cc-ghost', l.fix === 'echo' ? 'Put this line back' : l.fix === 'me' ? 'Leave it out again, as the voice check did' : 'Give this line back to ' + l.label))
-    if (l.label === 'Me') {
-      if (!l.fix && l.echo) acts.push(button('It was me', () => fix('me'), 'cc-ghost', 'The voice check took this line for someone on the call. Keeps it as yours (Undo leaves it out again).'))
-      else if (!l.fix) acts.push(button('Not me: the call\'s echo', () => fix('echo'), 'cc-ghost', 'The microphone heard the speakers: these words are already in the transcript under the person who said them. Removes the line (Undo puts it back).'))
-    } else {
-      const choices = L.moveChoices(v.speakers, l)
-      if (choices.length) {
-        const sel = el('select', { 'aria-label': 'Who said this line' }, el('option', { value: '', text: 'This was…' }), choices.map((c) => el('option', { value: c.value, text: c.text })))
-        sel.addEventListener('change', () => {
-          const c = choices.find((x) => x.value === sel.value)
-          if (c) fix(c.to)
-        })
-        acts.push(sel)
-      }
-    }
-    acts.push(button('Cancel', () => ((page.fixing = null), rebuild()), 'cc-ghost'))
-    return el('div', { class: 'acts' }, acts)
-  }
-
-  // ---- playing a line: the host sends the recording's samples (the page's CSP loads no media), Web Audio plays ----
-
-  const audio = { ctx: null, id: 0, want: null, name: null, line: null, at: 0, sources: [] }
-
-  function play(v, l) {
-    stopAudio(true)
-    const C = window.AudioContext || window.webkitAudioContext
-    if (!C) return notice('This browser cannot play sound here.', true)
-    try {
-      // Made and resumed inside the click: a browser lets a page start sound only from a gesture.
-      if (!audio.ctx) audio.ctx = new C()
-      audio.ctx.resume().catch(() => {})
-    } catch {
-      return notice('This browser cannot play sound here.', true)
-    }
-    audio.id += 1
-    Object.assign(audio, { want: audio.id, name: v.name, line: l.i, at: 0, sources: [] })
-    post({ type: 'play', name: v.name, id: audio.id, start: l.start, end: l.end })
-    rebuild()
-  }
-
-  function stopAudio(quiet) {
-    for (const s of audio.sources) {
-      try {
-        s.onended = null
-        s.stop()
-      } catch {}
-    }
-    const was = audio.line !== null
-    Object.assign(audio, { want: null, name: null, line: null, at: 0, sources: [] })
-    if (was && !quiet) rebuild()
-  }
-
-  /** One part of a clip (in order: one port, posted in order), played right after the part before it. */
-  function audioPart(m) {
-    if (m.id !== audio.want || !audio.ctx) return
-    if (m.error) return stopAudio()
-    const ints = L.pcm16(String(m.data || ''))
-    if (!ints.length || !(m.rate >= 3000 && m.rate <= 96000)) return stopAudio()
-    const buf = audio.ctx.createBuffer(1, ints.length, m.rate)
-    const ch = buf.getChannelData(0)
-    for (let i = 0; i < ints.length; i++) ch[i] = ints[i] / 32768
-    const src = audio.ctx.createBufferSource()
-    src.buffer = buf
-    src.connect(audio.ctx.destination)
-    const at = Math.max(audio.ctx.currentTime + 0.05, audio.at)
-    src.start(at)
-    audio.at = at + buf.duration
-    audio.sources.push(src)
-    if (m.part === m.parts - 1) {
-      const id = m.id
-      src.onended = () => {
-        if (audio.want === id) stopAudio()
-      }
-    }
-  }
-
-  // ---- the speakers of the transcript: names, proposals, Confirm / Rename / Forget this name ----
-
-  function speakersBox(v) {
-    const sp = v.speakers
+  function drawHits() {
+    const box = $('meetings')
+    if (!box) return
+    page.listJson = null
+    if (!page.hits) return box.replaceChildren(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner', 'aria-label': 'Searching' })))
+    if (!page.hits.length) return box.replaceChildren(el('p', { class: 'small', style: 'padding: var(--cc-space-3)', text: L.noHitsText(page.q) }))
     const list = el('ul', { class: 'cc-list' })
-    for (const r of L.speakerRows(sp)) {
-      const acts = []
-      if (page.renaming === r.label) acts.push(renameField(v, r))
-      else {
-        if (r.confirm) acts.push(button('Confirm', () => send({ type: 'confirm', name: v.name, label: r.label, person: r.name }), 'cc-ghost', 'Confirm this name: the voice is kept to recognise them later (with Recognise voices on)'))
-        acts.push(button(r.forget ? 'Rename…' : 'Name…', () => ((page.renaming = r.label), rebuild()), 'cc-ghost', 'Give this speaker a name'))
-        if (r.forget) acts.push(button('Forget name', () => send({ type: 'forget', name: v.name, label: r.label }), 'cc-ghost', 'Back to ' + r.label + ': no name, and no voice kept from this meeting'))
+    for (const h of page.hits) {
+      const names = L.namesText(h)
+      const rows = Array.isArray(h.rows) ? h.rows : []
+      list.appendChild(el('li', { class: 'cc-row mrow open', tabindex: '0', role: 'button', on: { click: () => open(h.meeting, rows[0] && Number.isInteger(rows[0].i) ? { index: rows[0].i, query: page.q } : { query: page.q }) } },
+        el('div', { class: 'cc-row-main' },
+          el('span', { class: 'mtitle' }, el('span', { class: 'cc-row-title', text: h.title || h.date || h.meeting })),
+          el('span', { class: 'cc-row-meta', text: [h.title ? h.date : null, names || null, h.count + (h.count === 1 ? ' hit' : ' hits')].filter(Boolean).join(' · ') }))))
+      for (const r of rows.slice(0, SHOWN_ROWS)) {
+        const tx = el('span', { class: 'tx' })
+        for (const p of L.markParts(r.text, r.marks)) tx.appendChild(p.mark ? el('mark', { text: p.text }) : document.createTextNode(p.text))
+        list.appendChild(el('li', { class: 'hitrow', tabindex: '0', role: 'button', title: 'Open the meeting at this line', on: { click: () => post(L.openMessage(h, r, page.q)), keydown: (e) => e.key === 'Enter' && post(L.openMessage(h, r, page.q)) } },
+          el('span', { class: 'tm', text: Number.isFinite(r.t) ? L.clock(r.t) : '' }), el('span', { class: 'who', text: r.speaker || '' }), tx))
       }
-      list.appendChild(el('li', { class: 'cc-row' }, el('div', { class: 'cc-row-main' }, el('span', { class: 'cc-row-title', text: r.title }), el('span', { class: 'cc-row-meta', text: r.meta }))))
-      for (const s of r.suggestions) {
-        list.appendChild(
-          el(
-            'li',
-            { class: 'acts' },
-            el('span', { class: 'small', style: 'flex: 1 1 100%' }, s.name + '? ', el('span', { text: '"' + s.quote + '" ' + s.stamp })),
-            button('Confirm ' + s.name, () => send({ type: 'confirm', name: v.name, label: r.label, person: s.name }), 'cc-ghost', 'Name ' + r.label + ' ' + s.name)
-          )
-        )
-      }
-      list.appendChild(el('li', { class: 'acts' }, acts))
     }
-    return el('details', { class: 'cc-group', id: 'speakers', open: true }, el('summary', { class: 'cc-group-title', text: 'Speakers' }), el('div', { class: 'small', style: 'padding: 0 var(--cc-space-3) var(--cc-space-1)', text: L.speakersNote(sp) }), list)
-  }
-
-  function renameField(v, r) {
-    const choices = L.nameChoices(v.speakers, r.label)
-    const input = el('input', { type: 'text', list: 'speaker-names', maxlength: '60', placeholder: 'Name', 'aria-label': 'Name for ' + r.label, style: 'flex: 1; min-width: 8em' })
-    const err = el('span', { class: 'cc-error', role: 'alert' })
-    const save = () => {
-      const e = L.nameError(input.value)
-      if (e) return (err.textContent = e)
-      send({ type: 'confirm', name: v.name, label: r.label, person: input.value.trim() })
-    }
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') save()
-      else if (e.key === 'Escape') (page.renaming = null), rebuild()
-    })
-    setTimeout(() => input.focus(), 0)
-    return [input, el('datalist', { id: 'speaker-names' }, choices.map((n) => el('option', { value: n }))), button('Save', save, 'cc-primary'), button('Cancel', () => ((page.renaming = null), rebuild()), 'cc-ghost'), err]
-  }
-
-  function send(m) {
-    page.renaming = null
-    page.fixing = null
-    post(m)
-  }
-
-  /** The viewer drawn again (same meeting), keeping where the transcript was scrolled. */
-  function rebuild() {
-    const pre = $('viewer')
-    const top = pre ? pre.scrollTop : 0
-    page.mode = null
-    render()
-    const again = $('viewer')
-    if (again) again.scrollTop = top
+    box.replaceChildren(list)
   }
 
   ccPanel.onMessage((m) => {
@@ -450,7 +338,6 @@
       return render()
     }
     if (m.type === 'lines') return addLines(m)
-    if (m.type === 'audio') return audioPart(m)
     if (m.type === 'diagnostics') {
       const d = $('diag')
       if (d) d.textContent = String(m.text || '')
@@ -461,24 +348,13 @@
       if (page.mode === 'ready') drawMeetings()
       return
     }
-    if (m.type === 'text') {
-      if (!page.viewing || page.viewing.name !== m.name) return
-      const same = !page.viewing.loading
-      page.viewing = { name: m.name, date: String(m.date || m.name), kind: m.kind === 'draft' ? 'draft' : 'transcript', text: String(m.text || ''), truncated: !!m.truncated, speakers: m.speakers && typeof m.speakers === 'object' ? m.speakers : null }
-      if (same) return rebuild() // a rename or new proposals: the same meeting again
-      stopAudio(true)
-      page.renaming = null
-      page.fixing = null
-      page.mode = null
-      return render()
+    if (m.type === 'hits') {
+      if (m.seq !== page.seq || !page.q.trim()) return // an older query's answer
+      page.hits = Array.isArray(m.hits) ? m.hits : []
+      if (page.mode === 'ready') drawHits()
+      return
     }
-    if (m.type === 'notice') {
-      if (m.error && page.viewing && page.viewing.loading) {
-        page.viewing = null
-        render()
-      }
-      return notice(String(m.text || ''), !!m.error)
-    }
+    if (m.type === 'notice') return notice(String(m.text || ''), !!m.error)
   })
 
   // Every connection (the first load, the host restarting) starts with hello: the host answers with the state,

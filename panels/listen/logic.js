@@ -71,22 +71,22 @@ function meetingMeta(m) {
 }
 
 /**
- * The actions a meeting row offers: view (a transcript or the draft), ask (a transcript), reveal (on the desktop
- * only: Finder is the host's), transcribe (audio, no transcript, not being recorded or transcribed, none running in
- * this window), retranscribe (the same with a transcript: a newer recorder's final pass over an older meeting; posts
- * `transcribe`, which writes the transcript again), trash (not while it is recorded or transcribed; the host checks again).
+ * The actions under a meeting row (a click on the row itself opens the meeting window): prepare (a transcript with no
+ * current analysis, none running), reveal (on the desktop only: Finder is the host's), transcribe (audio, no
+ * transcript, not being recorded or transcribed, none running in this window), retranscribe (the same with a
+ * transcript: a newer recorder's final pass over an older meeting; posts `transcribe`), trash (not while it is
+ * recorded or transcribed; the host checks again).
  */
 function meetingActions(m, { remote = false, busy = false } = {}) {
   const a = []
-  if (m.transcript || m.draft) a.push('view')
-  if (m.transcript) a.push('ask')
+  if (m.transcript && !m.live && !m.transcribing && ['none', 'stale', 'failed'].includes(m.prepared || 'none')) a.push('prepare')
   if (m.audio && !m.live && !m.transcribing && !busy) a.push(m.transcript ? 'retranscribe' : 'transcribe')
   if (!remote) a.push('reveal')
   if (!m.live && !m.transcribing) a.push('trash')
   return a
 }
 
-const ACTION_LABELS = { view: 'View transcript', ask: 'Ask Claude', transcribe: 'Transcribe', retranscribe: 'Transcribe again', reveal: 'Reveal in Finder', trash: 'Move to Trash' }
+const ACTION_LABELS = { prepare: 'Prepare with Claude', transcribe: 'Transcribe', retranscribe: 'Transcribe again', reveal: 'Reveal in Finder', trash: 'Move to Trash' }
 
 /** True when a scroller is at (or within a few px of) its end: new lines then keep it there. */
 function atBottom(scrollTop, clientHeight, scrollHeight) {
@@ -94,139 +94,71 @@ function atBottom(scrollTop, clientHeight, scrollHeight) {
 }
 
 // ---- speakers of a transcript (design-voices.md §4): the host sends { labels, known, recognise, measured,
-// modelChanged } with the text; every action is checked again by the host (owner only, not while it records) ----
 
-const NAME_MAX = 60
-const pct = (x) => (typeof x === 'number' && isFinite(x) ? x.toFixed(2) : '')
-const lower = (s) => String(s).normalize('NFC').toLowerCase()
+/** A meeting row's title: Claude's (from its analysis, current or earlier), else the date. */
+const meetingTitle = (m) => (typeof m.title === 'string' && m.title.trim() ? m.title.trim() : m.date || m.name || 'Meeting')
 
-/** How a label got its name, for the row's second line: "voice 0.86", "named by you", "not recognised", ... */
-function speakerSource(row, sp) {
-  const splits = Object.keys(row.split || {}).map((n) => row.split[n] + (row.split[n] === 1 ? ' line' : ' lines') + ' by voice to ' + n)
-  let base
-  if (row.source === 'voice') base = 'recognised by voice ' + pct(row.match)
-  else if (row.source === 'confirmed') base = 'named by you'
-  else if (row.source === 'cleared') base = 'name forgotten'
-  else base = sp && sp.recognise && sp.measured && !sp.modelChanged ? 'not recognised' : 'not named'
-  // Lines whose own voice did not confirm the name stay "Speaker N" in the text: say so before the person confirms
-  // (a confirmed name covers every line of the label).
-  if (row.left) splits.push(row.left + (row.left === 1 ? ' line' : ' lines') + ' left as ' + row.label)
-  return [base].concat(splits).join(' · ')
+/** The row's chip: [text, kind] (kind 'ok' is drawn green). */
+function meetingChip(m) {
+  if (m.live) return ['Recording', '']
+  if (m.transcribing) return ['Transcribing…', '']
+  if (!m.transcript) return m.draft ? ['Draft only', ''] : ['No transcript', '']
+  if (m.prepared === 'running') return ['Preparing…', '']
+  if (m.prepared === 'done') return ['Prepared', 'ok']
+  if (m.prepared === 'stale') return ['Prepared earlier', '']
+  if (m.prepared === 'failed') return ['Preparing failed', 'err']
+  return ['Not prepared', '']
+}
+
+/** "Sam, Lena?, Ruth": the speakers by talk time, a suggestion not yet confirmed with a question mark. */
+function namesText(m) {
+  const names = Array.isArray(m.names) ? m.names : []
+  return names.filter((n) => n && typeof n.name === 'string' && n.name).map((n) => n.name + (n.suggested ? '?' : '')).join(', ')
+}
+
+/** The line a row gets after a Discuss: "2 notes sent to Claude · 10:02" (the window closed and the notes left). */
+function notesSentText(m, opts) {
+  const s = m && m.notesSent
+  if (!s || !Number.isInteger(s.count) || s.count < 1) return ''
+  const at = Number.isFinite(s.at) ? new Date(s.at) : null
+  const time = at ? (opts && opts.timeText ? opts.timeText(at) : String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0')) : ''
+  return s.count + (s.count === 1 ? ' note' : ' notes') + ' sent to Claude' + (time ? ' · ' + time : '')
 }
 
 /**
- * The speaker rows: { label, title ("Speaker 4 · Lena"), meta, suggestions [{ name, quote, stamp }], confirm (a
- * voice match the person may confirm, so its voice is kept), forget }. A label's proposals are shown until the
- * person confirms a name for it.
+ * A text cut into parts for drawing, each { text, mark }: marks [[from, to]] index the text (the host's, from the one
+ * shared fold), clamped and sorted; overlapping marks join.
  */
-function speakerRows(sp) {
-  if (!sp || !Array.isArray(sp.labels)) return []
-  return sp.labels.map((r) => ({
-    label: r.label,
-    name: r.name || null,
-    title: r.name ? r.label + ' · ' + r.name : r.label,
-    meta: speakerSource(r, sp),
-    suggestions: r.source === 'confirmed' ? [] : (r.suggestions || []).filter((s) => !r.name || lower(s.name) !== lower(r.name)).map((s) => ({ name: s.name, quote: s.quote, stamp: stamp(s.time) })),
-    confirm: r.source === 'voice',
-    forget: !!r.name,
-  }))
-}
-
-/** The names a rename offers: names already in voices.json first, then this label's proposals; one per person. */
-function nameChoices(sp, label) {
+function markParts(text, marks) {
+  const s = String(text || '')
+  const ms = (Array.isArray(marks) ? marks : [])
+    .filter((x) => Array.isArray(x) && Number.isInteger(x[0]) && Number.isInteger(x[1]))
+    .map(([a, b]) => [Math.max(0, Math.min(s.length, a)), Math.max(0, Math.min(s.length, b))])
+    .filter(([a, b]) => b > a)
+    .sort((x, y) => x[0] - y[0])
   const out = []
-  const seen = new Set()
-  const add = (n) => {
-    if (typeof n === 'string' && n && !seen.has(lower(n))) seen.add(lower(n)) && out.push(n)
+  let at = 0
+  for (const [a, b] of ms) {
+    if (b <= at) continue
+    const from = Math.max(a, at)
+    if (from > at) out.push({ text: s.slice(at, from), mark: false })
+    out.push({ text: s.slice(from, b), mark: true })
+    at = b
   }
-  ;((sp && sp.known) || []).forEach(add)
-  const row = sp && Array.isArray(sp.labels) ? sp.labels.find((r) => r.label === label) : null
-  ;((row && row.suggestions) || []).forEach((s) => add(s.name))
+  if (at < s.length) out.push({ text: s.slice(at), mark: false })
   return out
 }
 
-/**
- * Where "This was…" may move one of the others' lines: the meeting's other labels (shown with their names) and the
- * known names not already on a label. [{ value, text, to }] with `to` the fix sent to the host.
- */
-function moveChoices(sp, line) {
-  if (!sp || !Array.isArray(sp.labels) || !line || !line.label || line.label === 'Me') return []
-  const out = []
-  const seen = new Set()
-  for (const r of sp.labels) {
-    if (r.name) seen.add(lower(r.name))
-    if (r.label === line.label && !line.fix) continue
-    out.push({ value: 'l:' + r.label, text: r.name ? r.name + ' (' + r.label + ')' : r.label, to: { label: r.label } })
-  }
-  for (const n of sp.known || []) {
-    if (seen.has(lower(n))) continue
-    seen.add(lower(n))
-    out.push({ value: 'n:' + n, text: n, to: { name: n } })
-  }
-  return out
+/** The search results' line for a query with no hit. */
+const noHitsText = (q) => 'No meeting has all of: ' + String(q || '').trim()
+
+/** What a hit row opens: { type: 'open', name, index?, query } (index null: a title or topic hit opens at the top). */
+function openMessage(hit, row, query) {
+  const m = { type: 'open', name: hit.meeting, query: String(query || '').slice(0, 200) }
+  if (row && Number.isInteger(row.i)) m.index = row.i
+  return m
 }
 
-/** The transcript header above its lines (title, Started, Speakers, Recognised, Corrected): the text before the first stamp. */
-function headerText(text) {
-  const t = String(text || '')
-  const i = t.search(/^\[\d/m)
-  return (i === -1 ? t : t.slice(0, i)).trim()
-}
-
-/** Whether a transcript line is left out of the text: removed by the person, or by the voice check and not kept. */
-function lineGone(l) {
-  return !!l && (l.fix === 'echo' || (!!l.echo && l.fix !== 'me'))
-}
-
-/** The small note after a line in the viewer: what was done to it and by whom, or ''. */
-function lineNote(sp, l) {
-  if (!l) return ''
-  if (l.fix === 'echo') return 'removed: the call\'s echo'
-  if (l.fix === 'moved') return 'moved by you'
-  if (l.echo) {
-    const r = sp && Array.isArray(sp.labels) ? sp.labels.find((x) => x.label === l.echo.as) : null
-    const who = (r && r.name) || l.echo.as
-    if (l.fix === 'me') return 'kept as yours; the voice sounded like ' + who
-    return 'left out: the voice of ' + who + ', ' + Number(l.echo.match).toFixed(2) + ', heard by your microphone'
-  }
-  return ''
-}
-
-/** base64 of 16-bit little-endian samples (the host's audio parts) -> Int16Array; empty on anything else. */
-function pcm16(b64) {
-  let bin
-  try {
-    bin = atob(b64)
-  } catch {
-    return new Int16Array(0)
-  }
-  const n = bin.length >> 1
-  const out = new Int16Array(n)
-  for (let i = 0; i < n; i++) {
-    const v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8)
-    out[i] = v >= 0x8000 ? v - 0x10000 : v
-  }
-  return out
-}
-
-/** A quick check of a typed name before it is sent (the host checks it again, fully): an error text or null. */
-function nameError(text) {
-  const t = String(text || '').trim()
-  if (!t) return 'Type a name.'
-  if (t.length > NAME_MAX) return 'At most ' + NAME_MAX + ' characters.'
-  if (/^me$/i.test(t) || /^speaker\s*\d+$/i.test(t) || /^others$/i.test(t)) return 'That is a label, not a name.'
-  return null
-}
-
-/** The line under the speakers that says what naming does here. */
-function speakersNote(sp) {
-  if (!sp) return ''
-  if (sp.modelChanged) return 'The known voices were measured with another voice model, so no one is recognised. Forget all voices in Listen\'s settings, then confirm names again.'
-  if (!sp.recognise) return 'Recognise voices is off for this project: a name applies to this meeting only.'
-  if (!sp.measured) return 'This transcript has no voiceprints (made by an older recorder: Transcribe again to measure them), so a name applies to this meeting only.'
-  return 'Confirming a name keeps that speaker\'s voice in this project to recognise them in later meetings.'
-}
-
-const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, speakerSource, speakerRows, nameChoices, nameError, speakersNote, moveChoices, headerText, lineGone, lineNote, pcm16 }
+const api = { clock, meterPercent, levelText, mainView, warningTexts, recordingLine, stamp, meetingMeta, meetingActions, ACTION_LABELS, atBottom, meetingTitle, meetingChip, namesText, notesSentText, markParts, noHitsText, openMessage }
 if (typeof module === 'object' && module.exports) module.exports = api
 else globalThis.ListenLogic = api

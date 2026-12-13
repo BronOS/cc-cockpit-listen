@@ -5,7 +5,7 @@
     <title>Listen</title>
     <!-- The Listen panel: Record / Stop, the levels, the live transcript and this project's past meetings. Drawn with
       the app's component sheet (ccc guide style); the rules below only lay out what it has no component for (the
-      meters, the transcript lines, the viewer), with the theme's tokens. The CSP allows script from this plugin's
+      meters, the live lines, the meetings and the search), with the theme's tokens. The CSP allows script from this plugin's
       own files only: decisions in logic.js, elements in index.js. -->
     <script src="../../__sdk/panel.js"></script>
     <style>
@@ -33,21 +33,22 @@
       #meetings { flex: 1 1 40%; min-height: 80px; overflow: auto; }
       .acts { display: flex; flex-wrap: wrap; gap: var(--cc-space-1); padding: 0 var(--cc-space-3) var(--cc-space-2) var(--cc-space-3); }
       .acts button { height: 22px; font-size: var(--cc-text-s); }
-      #viewer { flex: 1; overflow: auto; margin: 0; padding: var(--cc-space-2) var(--cc-space-3); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--cc-text-m) / 1.5 var(--cc-font-ui); user-select: text; }
-      #speakers { flex: none; max-height: 45%; overflow: auto; border-bottom: 1px solid var(--cc-border); }
-      .acts input { height: 22px; font-size: var(--cc-text-s); }
-      .acts select { height: 22px; font-size: var(--cc-text-s); }
-      #viewer.fixable { white-space: normal; }
-      #viewer.fixable .head { white-space: pre-wrap; color: var(--cc-fg-muted); font-size: var(--cc-text-s); margin-bottom: var(--cc-space-2); }
-      #viewer.fixable p { margin: 0 0 var(--cc-space-1); white-space: pre-wrap; }
-      #viewer.fixable p.gone { color: var(--cc-fg-subtle); text-decoration: line-through; }
-      #viewer.fixable p.gone .small { display: inline-block; text-decoration: none; }
-      #viewer.fixable .t { color: var(--cc-fg-subtle); font-variant-numeric: tabular-nums; margin-right: 4px; }
-      #viewer.fixable .s { color: var(--cc-accent); margin-right: 4px; }
-      #viewer.fixable .s.me { color: var(--cc-status-waiting); }
-      #viewer.fixable .fix { height: 18px; min-width: 22px; padding: 0 4px; margin-left: 4px; font-size: var(--cc-text-s); opacity: .5; }
-      #viewer.fixable p:hover .fix, #viewer.fixable .fix:focus-visible, #viewer.fixable .fix.on { opacity: 1; }
-      #viewer.fixable .fix.on { color: var(--cc-accent); }
+      .gsearch { padding: 0 var(--cc-space-3) var(--cc-space-2); }
+      .gsearch input { width: 100%; }
+      .mrow.open { cursor: pointer; }
+      .mtitle { display: flex; gap: var(--cc-space-2); align-items: baseline; min-width: 0; }
+      .mtitle .cc-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .chip { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 8px; background: var(--cc-surface-3); color: var(--cc-fg-muted); }
+      .chip.ok { color: var(--cc-status-waiting); }
+      .chip.err { color: var(--cc-status-ended); }
+      .sent { font-size: var(--cc-text-s); color: var(--cc-status-waiting); }
+      #lines[hidden], #liveHead[hidden] { display: none; }
+      .hitrow { display: grid; grid-template-columns: 44px 70px 1fr; gap: 6px; padding: 3px var(--cc-space-3) 3px 20px; font-size: 12px; cursor: pointer; }
+      .hitrow:hover, .hitrow:focus-visible { background: var(--cc-surface-2); }
+      .hitrow .tm { color: var(--cc-accent); font-variant-numeric: tabular-nums; }
+      .hitrow .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .hitrow .tx { color: var(--cc-fg-muted); overflow-wrap: anywhere; }
+      .hitrow mark { background: var(--cc-accent-soft); color: var(--cc-fg); border-radius: 2px; }
       #notice:empty { display: none; }
       #notice { margin: var(--cc-space-2) var(--cc-space-3) 0; }
       .ok-line { font-size: var(--cc-text-s); color: var(--cc-fg-muted); }
