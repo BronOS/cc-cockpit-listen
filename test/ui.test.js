@@ -1168,3 +1168,22 @@ test('ui: at 1000 px the bar keeps one row: the player gives way and its time ne
   assert.match(narrow, /\.spk \{ max-width: 150px; \}/)
   assert.match(css, /\.time \{[^}]*white-space: nowrap;[^}]*flex: none;/)
 })
+
+test('ui: a row patch writes only what changed: a new name sets the text, never the same class, title or label again', async () => {
+  const { rows } = await mount()
+  const row = rows.rowOf(3)
+  const who = row.childNodes[1]
+  const doubt = row.childNodes.find((c) => c.getAttribute && /doubt/.test(c.getAttribute('class') || ''))
+  const sets = []
+  for (const e of [row, who]) {
+    const orig = e.setAttribute.bind(e)
+    e.setAttribute = (k, v) => (sets.push(k), orig(k, v))
+  }
+  assert.equal(rows.patch([{ ...ROWS[3], who: 'Ruth Berg', spk: 'Ruth Berg' }]), true)
+  assert.equal(rows.rowOf(3).childNodes[1].textContent, 'Ruth Berg')
+  assert.deepEqual(sets, [], 'no attribute written again with its own value')
+  assert.ok(rows.rowOf(3).childNodes.includes(doubt), 'the "?" slot is kept when the doubt did not change')
+  // Positive control: a change of class is written.
+  assert.equal(rows.patch([{ ...ROWS[3], who: 'Ruth?', spk: 'Speaker 3', whoClass: 'sg' }]), true)
+  assert.deepEqual(sets, ['class', 'title'])
+})
