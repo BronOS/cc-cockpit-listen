@@ -1,0 +1,41 @@
+{
+  "id": "example.listen-spike",
+  "name": "Listen playback spike",
+  "version": "0.0.1",
+  "api": 1,
+  "main": "host.js",
+  "description": "Temporary: plays a meeting folder (me.wav + them.wav) in 10 s parts through Web Audio, logging each part's lead time and every underrun. Never shipped.",
+  "contributes": {
+    "commands": [
+      {
+        "id": "open",
+        "title": "Listen spike: open the player"
+      }
+    ],
+    "cli": [
+      {
+        "name": "listen-spike",
+        "summary": "Listen playback spike: open the player overlay",
+        "usage": "listen-spike open"
+      }
+    ],
+    "settings": {
+      "project": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "A folder holding me.wav and them.wav (16-bit mono PCM).",
+            "default": "~/Library/Caches/listen-spike",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        }
+      }
+    }
+  },
+  "overlays": {
+    "perView": true
+  }
+}

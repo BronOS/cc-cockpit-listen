@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Listen playback spike</title>
+    <script src="/__sdk/panel.js"></script>
+    <script src="player.js" defer></script>
+    <style>
+      body { margin: 0; padding: 14px 18px; font: 13px/1.45 var(--cc-font-ui, -apple-system, sans-serif); background: var(--cc-bg); color: var(--cc-fg); }
+      .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+      button { font: inherit; padding: 4px 10px; }
+      input[type=range] { width: 420px; }
+      table { border-collapse: collapse; margin: 8px 0; }
+      td { padding: 1px 12px 1px 0; vertical-align: top; }
+      td:first-child { color: var(--cc-fg-muted, #888); }
+      #log { font: 11px/1.35 ui-monospace, monospace; white-space: pre-wrap; max-height: 45vh; overflow: auto; border-top: 1px solid var(--cc-border, #444); padding-top: 6px; }
+      .bad { color: #e5534b; }
+      .hint { color: var(--cc-fg-muted, #888); max-width: 900px; }
+    </style>
+  </head>
+  <body>
+    <p class="hint">Spike: plays the folder's me.wav + them.wav in 10 s parts pulled from the host (design §2). Listen for clicks at
+      every 10 s join (00:10, 00:20, …). Modes: <b>buffers</b> (an AudioBufferSourceNode per part, scheduled back to back) and
+      <b>worklet</b> (an AudioWorklet ring buffer fed with the parts). Every part's lead time and every underrun is logged here
+      and in the plugin log (<code>ccc plugin logs example.listen-spike</code>).</p>
+    <div class="bar">
+      <button id="play">▶ Play</button>
+      <span id="time">--:-- / --:--</span>
+      <input id="scrub" type="range" min="0" max="1" step="1" value="0" />
+      <label>volume <input id="vol" type="range" min="0" max="1" step="0.01" value="0.2" style="width:100px" /></label>
+      <label><input type="radio" name="mode" value="buffers" checked /> buffers</label>
+      <label><input type="radio" name="mode" value="worklet" /> worklet</label>
+    </div>
+    <div class="bar">
+      <button id="seek-test">Seek test (every 5 s for 2 min)</button>
+      <button id="joins">Play 00:05 (joins at 10 s, 20 s…)</button>
+      <button id="reset">Reset counters</button>
+    </div>
+    <table id="stats"></table>
+    <div id="log"></div>
+  </body>
+</html>
