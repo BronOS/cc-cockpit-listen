@@ -78,7 +78,6 @@ function fakeData(o = {}) {
     },
     tick: (dir, op) => guard('tick', op) || ok({ count: 1, warn: o.warn }),
     reject: (dir, op) => guard('reject', op) || (st.rejected.push({ label: op.label, name: op.name }), ok()),
-    snapshot: () => ({ st: structuredClone(st), rev: String(rev) }),
     restore: (dir, snap, op) => {
       calls.push(['restore', op])
       if (op.rev !== String(rev)) return { ok: false, reason: 'stale', message: 'Changed since.' }
@@ -87,6 +86,16 @@ function fakeData(o = {}) {
       return { ok: true }
     },
     setPass: (p) => (st.pass = p),
+  }
+  // Undo: a naming op asked with snap: true answers the state from before it as res.snap (no separate snapshot call).
+  const snapshotNow = () => ({ st: structuredClone(st), rev: String(rev) })
+  for (const k of ['confirm', 'forget', 'fixLine', 'reject', 'tick']) {
+    const fn = N[k]
+    N[k] = (dir, op) => {
+      const snap = op && op.snap === true ? snapshotNow() : undefined
+      const r = fn(dir, op)
+      return r && r.ok && snap ? { ...r, snap } : r
+    }
   }
   const Aud = {
     info: () => ({ ok: true, rate: 16000, seconds: 120, parts: 12, gain: 1.5 }),
