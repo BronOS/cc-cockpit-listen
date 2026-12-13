@@ -495,3 +495,29 @@ test('passId: the recorder\'s start, end, text and label per line; a relabel or 
   assert.notEqual(V.passId([{ ...lines[0], text: 'Hello everyone' }, lines[1]]), id)
   assert.notEqual(V.passId([{ ...lines[0], label: 'Speaker 2' }, lines[1]]), id)
 })
+
+test('the single-clip measurement script: numbers only, clean synthetic voices all named right', { timeout: 10000 }, () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const { writeMeeting } = require('./helpers/voices')
+  const { measure } = require('../scripts/clip-measure')
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'listen-measure-')), '2026-12-04_093015')
+  const voicesOf = ['sam', 'lena', 'ruth']
+  const lines = []
+  const prints = []
+  let t = 0
+  for (let i = 0; i < 60; i++) {
+    const v = voicesOf[i % 3]
+    const secs = i % 2 ? 6 : 2
+    lines.push({ speaker: 'Speaker ' + ((i % 3) + 1), start: t, end: t + secs, text: 'w' })
+    prints.push({ index: i, seconds: secs, voiceprint: print({ [v]: 0.9 }) })
+    t += secs
+  }
+  writeMeeting(dir, { lines, prints })
+  const m = measure(dir, { seeds: 3 })
+  assert.equal(m.labels, 3)
+  assert.equal(m.lines, 30)
+  assert.deepEqual([m.mean.right, m.mean.wrong, m.every.wrong, m.long.right, m.short.wrong], [30, 0, 0, 1, 0])
+  assert.doesNotMatch(JSON.stringify(m), /[A-Za-z]{4,}\s/, 'numbers, not text')
+})
