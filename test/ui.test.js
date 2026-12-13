@@ -479,22 +479,8 @@ function fakePlayer(play = 'paused') {
   for (const k of ['play', 'pause', 'toggle', 'seek', 'playLine', 'playClip']) p[k] = (x) => calls.push([k, x])
   return p
 }
-const LOGIC = {
-  lineAt: lineAtT,
-  followState: (prev, ev) => {
-    const s = prev || { follow: true, pill: false, playing: false, query: false }
-    if (ev.type === 'userScroll') return { ...s, follow: false, pill: s.playing }
-    if (ev.type === 'play') return { ...s, follow: !s.query, playing: true, pill: false }
-    if (ev.type === 'back') return { ...s, follow: true, pill: false }
-    if (ev.type === 'pause') return { ...s, playing: false, pill: false }
-    return s
-  },
-  searchHits: (lines, names, topics, q) => {
-    const w = q.toLowerCase().split(/\s+/).filter(Boolean)
-    const ls = lines.filter((l) => w.every((x) => l.text.toLowerCase().includes(x))).map((l) => ({ i: l.i, ranges: [[l.text.toLowerCase().indexOf(w[0]), l.text.toLowerCase().indexOf(w[0]) + w[0].length]] }))
-    return { words: w, lines: ls, topics: [], count: ls.length }
-  },
-}
+// The real page logic (lineAt, followState, searchHits with the shared fold, foldFilter).
+const LOGIC = require('../overlay/logic.js')
 
 async function page(stateOver = {}, o = {}) {
   const D = await dom()
