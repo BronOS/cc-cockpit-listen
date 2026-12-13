@@ -163,7 +163,9 @@ body { margin: 0; font: var(--cc-text-m) / 1.45 var(--cc-font-ui); color: var(--
   .player { flex-basis: 100%; }
   .search { flex: 1; min-width: 120px; }
   .search .q { width: 100%; padding-right: 76px; }
-  .search .cnt { display: none; }
+  /* no room inside the field: the count and the no-hits line go under it, and the bar makes room only when one shows */
+  .search .cnt { top: 100%; left: 2px; right: auto; max-width: calc(100vw - 24px); line-height: 16px; }
+  .search:has(.cnt:not(:empty)) { margin-bottom: 16px; }
   .ln { grid-template-columns: 48px 84px 1fr 18px 22px; gap: 4px; }
   .inner { padding: var(--cc-space-2) var(--cc-space-2) 80px; }
 }

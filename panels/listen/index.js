@@ -251,7 +251,7 @@
           el('span', { class: 'mtitle' }, el('span', { class: 'cc-row-title', text: L.meetingTitle(m) }), el('span', { class: 'chip ' + chip[1], text: chip[0] })),
           el('span', { class: 'cc-row-meta', text: [m.title ? m.date : null, L.meetingMeta(m), names || null].filter(Boolean).join(' · ') }),
           sent ? el('span', { class: 'sent', text: sent }) : null)))
-      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => (a === 'trash' ? trashButton(m) : button(L.ACTION_LABELS[a], () => act(a, m), 'cc-ghost')))))
+      if (acts.length) list.appendChild(el('li', { class: 'acts' }, acts.map((a) => (a === 'trash' ? trashButton(m) : a === 'retranscribe' ? retranscribeButton(m) : button(L.ACTION_LABELS[a], () => act(a, m), 'cc-ghost')))))
     }
     box.replaceChildren(list)
   }
@@ -282,6 +282,35 @@
     post({ type: a === 'retranscribe' ? 'transcribe' : a, name: m.name })
   }
 
+  // Transcribe again asks first, in place like Move to Trash: it changes the lines, and a note that no longer
+  // matches keeps only its time and its quote. The list does not say how many notes a meeting has, so it always asks.
+  const RETRANSCRIBE_WARNING = 'Its lines change: a note that no longer matches keeps only its time and its quote.'
+  function retranscribeButton(m) {
+    let armed = null
+    let warn = null
+    const disarm = () => {
+      armed = null
+      if (warn) warn.remove()
+      warn = null
+      b.textContent = L.ACTION_LABELS.retranscribe
+      b.className = 'cc-ghost'
+    }
+    const b = button(L.ACTION_LABELS.retranscribe, () => {
+      if (armed) {
+        clearTimeout(armed)
+        disarm()
+        b.disabled = true
+        return act('retranscribe', m)
+      }
+      b.textContent = 'Confirm: Transcribe again'
+      b.className = 'cc-primary'
+      warn = el('span', { class: 'small arm-warning', role: 'status', text: RETRANSCRIBE_WARNING })
+      if (b.parentNode) b.parentNode.appendChild(warn)
+      armed = setTimeout(disarm, 6000)
+    }, 'cc-ghost', 'Transcribe this meeting again: ' + RETRANSCRIBE_WARNING)
+    return b
+  }
+
   function open(name, extra) {
     post(Object.assign({ type: 'open', name }, extra || {}))
   }
@@ -306,7 +335,11 @@
   function drawHits() {
     const box = $('meetings')
     if (!box) return
-    page.listJson = null
+    // Every state message redraws the meetings; the hit list is built again only when the hits or the query changed
+    // (a rebuild would drop the focus and the scroll inside it).
+    const json = 'hits:' + JSON.stringify([page.hits, page.q])
+    if (json === page.listJson) return
+    page.listJson = json
     if (!page.hits) return box.replaceChildren(el('div', { class: 'cc-empty' }, el('span', { class: 'cc-spinner', 'aria-label': 'Searching' })))
     if (!page.hits.length) return box.replaceChildren(el('p', { class: 'small', style: 'padding: var(--cc-space-3)', text: L.noHitsText(page.q) }))
     const list = el('ul', { class: 'cc-list' })

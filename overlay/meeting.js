@@ -50,13 +50,17 @@
   }
 
   /** A row as the rows draw it, from a view or draft line. */
-  function rowOf(line, view, shownName, isGone, colourOf) {
+  function rowOf(line, view, shownName, isGone, colourOf, labelOf) {
     const draft = !view
     let who
     let cls = ''
     if (draft) who = line.speaker || ''
     else if (line.label === 'Me' || line.fix === 'me') who = 'Me'
-    else if (line.speaker && line.speaker !== line.label) who = line.speaker
+    else if (line.doubt && line.doubt.why === 'left' && !line.fix) {
+      // The voice check left this line out of the recognised person: it is the label's, as the transcript says.
+      who = line.label
+      cls = 'un'
+    } else if (line.speaker && line.speaker !== line.label) who = line.speaker
     else {
       who = shownName(line.label)
       if (/\?$/.test(who)) cls = 'sg'
@@ -75,7 +79,7 @@
       gone,
       goneText: gone ? 'left out: the call\'s echo' + (as && as !== 'Me' ? ' (' + as.replace(/\?$/, '') + '\'s voice)' : '') : '',
       doubt: !draft && !!line.doubt && !gone,
-      colour: !draft && colourOf ? colourOf(view, line.fix === 'me' ? 'Me' : line.label) : null,
+      colour: !draft && colourOf ? colourOf(view, (labelOf ? labelOf(view, line) : line.fix === 'me' ? 'Me' : null) || line.label) : null,
     }
   }
 
@@ -243,13 +247,16 @@
     function openBox(i, anchor) {
       if (draft() || !view() || !canWrite) return
       const line = view().lines.find((l) => l.i === i)
-      if (line) box.open(view(), line.fix === 'me' ? 'Me' : line.label, i, anchor, { playing: player.state().clip })
+      if (!line) return
+      const label = Box.currentLabel(view(), line)
+      if (!label) return toast('This line was moved to ' + line.speaker + ', who has no speaker of their own here: ⋯ › Undo the fix to change it.')
+      box.open(view(), label, i, anchor, { playing: player.state().clip })
     }
 
     function drawRows() {
       const v = view()
       topics = Rail.placeTopics(st && st.analysis, lines(), logic.lineAt)
-      rows.render(lines().map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf)), { audio: hasAudio(), headings: topics })
+      rows.render(lines().map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf, Box.currentLabel)), { audio: hasAudio(), headings: topics })
       topicsBtn.hidden = !topics.length // no analysis yet: the rail's narrow menu would be empty
       if (st && st.draft && !v) setClass(col, 'draft', true)
       markNotes()
@@ -337,7 +344,14 @@
       Promise.resolve(panel.notes.add({ quote, anchor, text: '' })).then(() => toast('Note added · it goes to Claude with Discuss, then leaves the list'), (e) => toast(String((e && e.message) || 'The note was not added.'), { error: true }))
     }
     function focusNote(note) {
-      if (rows.locate(note)) return // the kit scrolled to it and flashed it
+      const at = rows.locate(note)
+      if (at) {
+        // The kit flashes the marked words and scrolls to them; the row flashes too, so a click always shows where.
+        kit.focusNote(rows.rendered, note.id)
+        const r = rows.rows()[Rows.rowAt(rows.layout(), at.start)]
+        if (r) flash(r.i)
+        return
+      }
       // A note whose lines changed (Transcribe again): it still jumps by its time.
       const t = note && note.anchor && Number.isFinite(note.anchor.t) ? note.anchor.t : null
       if (t === null) return
@@ -389,9 +403,9 @@
       const ls = lines()
       if (!ls.length) return
       const k = Math.max(0, Math.min(ls.length - 1, logic.lineAt(ls, player.position()) + d))
-      const p = player.state().play
-      if (p === 'playing' || p === 'loading') player.playLine(ls[k].i)
-      else player.seek(ls[k].start)
+      // A seek either way: while playing the player plays from there after its 150 ms debounce, so a held Shift+arrow
+      // moves the position line by line and asks for sound once, never a part per key repeat.
+      player.seek(ls[k].start)
       follow('seek')
     }
     function back() {
@@ -432,13 +446,22 @@
     // ---------- search and filter ----------
     function runSearch(jump) {
       const query = String(q.value || '')
-      const v = view()
-      const names = v ? Object.fromEntries(rows.rows().map((r) => [r.label, r.who.replace(/\?$/, '')])) : null
-      hits = query.trim() ? logic.searchHits(lines(), names, topics.map((t) => ({ title: t.title, t: t.t })), query) : { lines: [], topics: [], count: 0 }
+      // Each line is matched by exactly the name its row shows (a moved line shows its new person, a left line its
+      // label), never by line.speaker, which can hold the recognised name of a line the voice check left out.
+      const drawn = rows.rows()
+      const whoOf = new Map(drawn.map((r) => [r.i, r.who]))
+      const shown = drawn.map((r) => ({ i: r.i, text: r.words, label: r.label }))
+      const keepAt = hitList[hitAt]
+      hits = query.trim() ? logic.searchHits(shown, (l) => whoOf.get(l.i) || '', topics.map((t) => ({ title: t.title, t: t.t })), query) : { lines: [], topics: [], count: 0 }
       const byI = new Map(lines().map((l) => [l.i, l]))
       hitList = hits.lines.map((h) => ({ i: h.i, t: (byI.get(h.i) || {}).start || 0 })).concat(hits.topics.map((k) => ({ topic: k, i: topics[k] ? topics[k].before : -1, t: topics[k] ? topics[k].t : 0 })))
       hitList.sort((a, b) => a.t - b.t)
-      if (hitAt >= hitList.length || !jump) hitAt = hitList.length ? 0 : -1
+      if (jump || !keepAt) hitAt = firstVisible(0, 1)
+      else {
+        // A redraw (a naming, a new state) keeps the hit the person was on.
+        const same = hitList.findIndex((h) => h.i === keepAt.i && h.topic === keepAt.topic)
+        hitAt = same >= 0 ? same : firstVisible(Math.min(hitAt, hitList.length - 1), 1)
+      }
       rows.markHits(hits.lines, hitList[hitAt] && hitList[hitAt].topic === undefined ? hitList[hitAt].i : -1)
       cnt.textContent = countText(query, hits.count, hitAt)
       drawTicks()
@@ -450,9 +473,28 @@
       const r = rows.rowOf(h.i)
       if (r && typeof r.scrollIntoView === 'function') r.scrollIntoView({ block: 'center' })
     }
+    /** A hit the speaker filter shows (a topic heading always shows). */
+    function visible(h) {
+      const f = rows.filter()
+      if (!f || h.topic !== undefined) return true
+      const r = rows.rows().find((x) => x.i === h.i)
+      return !!r && r.spk === f
+    }
+    /** From k on in direction d, the first hit that shows; -1 when none does. */
+    function firstVisible(k, d) {
+      const n = hitList.length
+      if (!n) return -1
+      for (let j = 0; j < n; j++) {
+        const at = (((k + d * j) % n) + n) % n
+        if (visible(hitList[at])) return at
+      }
+      return -1
+    }
     function step(d) {
       if (!hitList.length) return
-      hitAt = (hitAt + d + hitList.length) % hitList.length
+      const next = firstVisible(hitAt + d, d)
+      if (next < 0) return
+      hitAt = next
       rows.markHits(hits.lines, hitList[hitAt].topic === undefined ? hitList[hitAt].i : -1)
       cnt.textContent = countText(q.value, hits.count, hitAt)
       showHit()
@@ -460,7 +502,8 @@
     let wasQuery = false
     function onQuery() {
       const on = !!String(q.value || '').trim()
-      if (on !== wasQuery) follow('query', { on })
+      // Every change of a query stops following (refining one included); clearing it does not resume.
+      if (on || wasQuery) follow('query', { on })
       wasQuery = on
       hitAt = 0
       runSearch(true)
@@ -577,7 +620,12 @@
       doc.body.appendChild(m)
       placeMenu(m, anchor)
       m.addEventListener('click', (e) => {
-        if (e.target && e.target.closest && e.target.closest('button')) later(() => { if (menu === m) closeMenus() }, 0)
+        // Only the menu goes: a speaker picked there opened the box, which stays.
+        if (e.target && e.target.closest && e.target.closest('button')) later(() => {
+          if (menu !== m) return
+          m.remove()
+          menu = null
+        }, 0)
       })
       return m
     }
@@ -679,12 +727,21 @@
     session.on('delta', (d) => {
       st = session.state()
       const v = view()
-      if (d.lines && d.lines.length && v) {
+      let redrawn = false
+      if (v && (d.labels || d.suggested)) {
+        // A naming touches every row of a label: patched in place (selection, now row and search position stay).
+        redrawn = !rows.patch(v.lines.map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf, Box.currentLabel)))
+      } else if (d.lines && d.lines.length && v) {
         const changed = d.lines.map((i) => v.lines.find((l) => l.i === i)).filter(Boolean)
-        if (!rows.patch(changed.map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf)))) drawRows()
+        redrawn = !rows.patch(changed.map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf, Box.currentLabel)))
       }
-      if (d.labels || d.suggested) drawRows()
-      else markNotes()
+      if (redrawn) drawRows()
+      else {
+        markNotes()
+        if (d.labels || d.suggested || (d.lines && d.lines.length)) runSearch(false)
+      }
+      // The box shows names, ticks and counts from the view: drawn again on any change that may touch them.
+      if (box.isOpen() && v && (d.labels || d.clips || d.suggested || d.known || (d.lines && d.lines.length))) box.refresh(v, { playing: player.state().clip })
       if (d.labels || d.suggested || d.rejected || d.known || (d.lines && d.lines.length)) {
         drawFilter()
         drawRail()
@@ -701,7 +758,14 @@
     session.on('done', (d) => {
       const confirm = pendingConfirm.get(d.req)
       pendingConfirm.delete(d.req)
-      if (!d.ok) return toast(d.text || 'That did not work.', { error: true })
+      // Sound requests are the player's: it reports its own failures, and a clip abandoned for a newer one must not
+      // replace an Undo with an error.
+      if (d.kind === 'clip' || d.kind === 'play') return
+      if (!d.ok) {
+        // A refused tick leaves the box as the view says (the box unchecks it).
+        if (d.kind === 'tick' && box.isOpen() && view()) box.refresh(view(), { playing: player.state().clip })
+        return toast(d.text || 'That did not work.', { error: true })
+      }
       const warn = d.warn && d.warn.name ? ' · sounds like ' + d.warn.name + (Number.isFinite(d.warn.score) ? ' (' + d.warn.score.toFixed(2) + ')' : '') : ''
       if (d.text || warn) toast((d.text || '') + warn, d.undo ? { undo: () => session.undo(d.undo.op) } : {})
       // Confirm applies at once, then opens the box on the speaker's clips to pick samples.
