@@ -7,16 +7,26 @@
 //    rate context resampled each part on its own and the joins could click). Made and resumed inside play() (a real
 //    browser starts sound only inside a gesture, so the drawing code calls play, playLine, playClip and seek straight from the
 //    click or key handler, with no await before).
-//  - Pull, not push: parts asked by integer index on the fixed 10 s grid, never by float seconds; at most 3 asks in
-//    flight; each part's end asks for the part 20 s ahead. Every ask carries the epoch; a seek, a pause or a stop bumps
-//    it, so a late part of an old epoch is dropped instead of playing in the wrong place.
+//  - Pull, not push: parts asked by integer index on the fixed 10 s grid, never by float seconds. A play or a seek asks
+//    only the part it needs (and the next one when under 3 s of it is left); the parts ahead, up to 20 s, only once a
+//    second of sound has played, so a person skipping by keys asks one part per stop and a seek drops every part not
+//    yet needed. At most 2 asks awaited. Every ask carries the epoch; a seek, a pause or a stop bumps it, so a late
+//    part of an old epoch is dropped instead of playing in the wrong place.
+//  - The host refuses past 30 part asks per copy in 10 s; the player keeps its own budget under that, retries
+//    included: a burst of 4, then one more every half second (so at most 4 + 20 = 24 in any 10 s, and no rhythm of
+//    seeks meets the host's cap). Spread, not a 10 s window: after a burst of taps the next ask waits half a second,
+//    not until the burst ages out. A held ask is not awaited: it starts no stall clock.
+//  - A recording still being written: the parts are asked on past the end the window was opened with until a part
+//    says `last`; a 'range' answer past that end is the end (what is scheduled plays out, then paused). Inside it,
+//    'range' is a fault like any other.
 //  - Never silence without a word: a part unanswered for 3 s, a failed part or one of the wrong shape stops the player
 //    at once ('stopped', "Stopped · Try again"); play() is the Try again. One 'rate' refusal (the host's 30 asks per
-//    10 s) is asked again after 1 s; a second stops.
+//    10 s) is asked again after 1 s, and nothing asks that part before then (a part's end included); a second stops.
 //  - Parts are scheduled back to back on the context's clock. A part that comes after its slot (an underrun) plays at
 //    once and is counted (`underruns`, mirrored by the page as data-underruns for QA).
 //  - The read-along position is the part's start + (currentTime - its scheduled time) - the output latency (Bluetooth
-//    headphones are about 0.2 s behind the clock).
+//    headphones are about 0.2 s behind the clock), never before where this play started (the latency would light the
+//    line before the one asked for).
 //  - A speaker box clip (playClip) pauses the meeting and shares its epoch; the meeting stays paused afterwards.
 //
 // API (the window's drawing code builds on it; the page loads it as a classic script, globalThis.ListenPlayer):
@@ -31,8 +41,12 @@
   const Logic = typeof module === 'object' && module.exports ? require('./logic.js') : globalThis.ListenPageLogic
 
   const PART = 10 // seconds per part: the host's grid (lib/audio.js)
-  const AHEAD = 2 // parts asked beyond the one playing: 20 s of slack
-  const MAX_IN_FLIGHT = 3
+  const AHEAD = 2 // parts asked beyond the one playing, once it has played SETTLE seconds: 20 s of slack
+  const MAX_IN_FLIGHT = 2 // a guard: the asks above never await more than two
+  const LEAD = 3 // seconds: under this much asked ahead of the position, the next part is asked at once
+  const SETTLE = 1 // seconds of sound before the parts ahead are asked (a person skipping never gets that far)
+  const ASK_BURST = 4 // part asks at once from a full budget
+  const ASK_REFILL_MS = 500 // one more ask per this: ASK_BURST + 20 in any 10 s, under the host's 30 (PLAY_MAX)
   const STALL_MS = 3000
   const RATE_RETRY_MS = 1000
   const SEEK_DEBOUNCE_MS = 150 // a scrubber drag asks once it rests, not per pixel (the host caps asks per copy)
@@ -94,6 +108,15 @@
     const pending = new Map() // index -> { samples, rate, last }: arrived, waiting for the part before it
     const inflight = new Map() // index -> { at (ms), req }: the asks of this epoch not answered yet
     const retried = new Set()
+    const backoff = new Set() // refused for 'rate': asked again only when its second is up
+    let tokens = ASK_BURST // the player's own ask budget, every epoch
+    let refilled = null // when tokens was last brought up to date (ms)
+    let budgetTimer = null
+    let notLast = -1 // the highest part that came saying it is not the last (a recording still being written)
+    let lastIndex = null // the last part of this play, once known
+    let lastEndT = null // where that part ends, in the recording's seconds
+    let knownEnd = 0 // the furthest end any part has shown, every epoch (a recording that grew past its opened end)
+    let endedIndex = -1 // the highest part whose sound ended
     let entries = [] // the parts scheduled: { index, when, off, dur }
     let sources = []
     let tick = null
@@ -143,8 +166,14 @@
       inflight.clear()
       pending.clear()
       retried.clear()
+      backoff.clear()
       if (seekTimer !== null) timers.clearTimeout(seekTimer)
       seekTimer = null
+      if (budgetTimer !== null) timers.clearTimeout(budgetTimer)
+      budgetTimer = null
+      lastIndex = null
+      lastEndT = null
+      endedIndex = -1
     }
     function startTick() {
       if (tick === null) tick = timers.setInterval(onTick, TICK_MS)
@@ -168,7 +197,7 @@
       for (const x of entries) if (x.when <= now) e = x
       if (!e) return t0
       const lat = Number.isFinite(ac.outputLatency) ? ac.outputLatency : 0
-      return Math.max(0, e.index * PART + e.off + Math.min(e.dur, now - e.when) - lat)
+      return Math.max(t0, e.index * PART + e.off + Math.min(e.dur, now - e.when) - lat)
     }
     const emitPosition = () => {
       const t = position()
@@ -182,13 +211,53 @@
       emit('error', { reason, message: message || STOPPED })
     }
 
-    function want(index) {
+    /** The last part there is to ask: the opened count, or past it while parts say they are not the last. */
+    function maxIndex(a) {
+      if (lastIndex !== null) return lastIndex
+      return Math.max(partCount(a) - 1, notLast + 1)
+    }
+    /** Where the recording ends, as far as the player knows. */
+    const endT = (a) => Math.max(a.seconds, knownEnd)
+
+    /** One ask, if the guard and the budget allow; false when it has to wait. */
+    function ask(index) {
+      if (inflight.size >= MAX_IN_FLIGHT) return false
+      const now = timers.now()
+      if (refilled !== null) tokens = Math.min(ASK_BURST, tokens + (now - refilled) / ASK_REFILL_MS)
+      refilled = now
+      if (tokens < 1) {
+        if (budgetTimer === null) {
+          budgetTimer = timers.setTimeout(() => {
+            budgetTimer = null
+            fill()
+          }, Math.ceil((1 - tokens) * ASK_REFILL_MS))
+        }
+        return false
+      }
+      tokens -= 1
+      const x = { at: now, req: null }
+      inflight.set(index, x)
+      x.req = session.request('play', { epoch, index })
+      return true
+    }
+
+    /**
+     * Asks what playing from here needs: the part to start from while loading; the one after the parts asked when under
+     * LEAD seconds of them are left past the position; the parts up to AHEAD past the one playing once SETTLE seconds
+     * of this play have sounded.
+     */
+    function fill() {
       const a = audio()
-      if (!a || index < 0 || index >= partCount(a) || index < next || inflight.has(index) || pending.has(index)) return
-      if (inflight.size >= MAX_IN_FLIGHT) return
-      const ask = { at: timers.now(), req: null }
-      inflight.set(index, ask)
-      ask.req = session.request('play', { epoch, index })
+      if (!a || (st.play !== 'loading' && st.play !== 'playing')) return
+      const p = position()
+      const settled = st.play === 'playing' && p - t0 >= SETTLE
+      for (;;) {
+        let c = next
+        while (inflight.has(c) || pending.has(c) || backoff.has(c)) c++
+        if (c > maxIndex(a)) return
+        const needed = (c === next && st.play === 'loading') || c * PART - p < LEAD || (settled && c <= Math.floor(p / PART) + AHEAD)
+        if (!needed || !ask(c)) return
+      }
     }
 
     function play(at) {
@@ -204,7 +273,8 @@
       let t = resume ? t0 : Number(at)
       if (!Number.isFinite(t) || t < 0) t = 0
       // Play with no time given, at the end, starts again; a time given (a seek to the end) stays there and ends.
-      if (t >= a.seconds - 0.05) t = resume ? 0 : Math.max(0, a.seconds - 0.05)
+      const end = endT(a)
+      if (t >= end - 0.05) t = resume ? 0 : Math.max(0, end - 0.05)
       halt()
       t0 = t
       startIndex = Math.floor(t / PART)
@@ -212,7 +282,7 @@
       next = startIndex
       when = null
       setState({ play: 'loading' })
-      for (let k = 0; k <= AHEAD; k++) want(startIndex + k)
+      fill()
       startTick()
       emitPosition()
     }
@@ -229,7 +299,7 @@
     /** The last part ended: paused at the end. */
     function finish() {
       const a = audio()
-      t0 = a ? a.seconds : position()
+      t0 = lastEndT !== null ? lastEndT : a ? a.seconds : position()
       halt()
       setState({ play: 'paused' })
       emitPosition()
@@ -238,13 +308,27 @@
     function onPart(m) {
       if (m.epoch !== epoch || !inflight.has(m.index)) return
       inflight.delete(m.index)
-      if (m.error) return refused(m.index, typeof m.error === 'string' ? m.error : 'gone', typeof m.message === 'string' ? m.message : '')
       const a = audio()
+      if (m.error === 'range' && a && m.index >= partCount(a)) return ended(m.index - 1)
+      if (m.error) return refused(m.index, typeof m.error === 'string' ? m.error : 'gone', typeof m.message === 'string' ? m.message : '')
       if (!a || m.rate !== a.rate) return fail('range', 'The recording changed: open the meeting again.')
       const samples = Logic.pcmFloat(m.data)
       if (!samples.length) return fail('range', 'The recording has nothing at that time.')
-      pending.set(m.index, { samples, rate: m.rate, last: m.last === true })
+      const last = m.last === true
+      if (last) lastIndex = m.index
+      else notLast = Math.max(notLast, m.index)
+      knownEnd = Math.max(knownEnd, m.index * PART + samples.length / m.rate)
+      pending.set(m.index, { samples, rate: m.rate, last })
       schedule()
+      fill()
+    }
+
+    /** Past the end the window was opened with, the recording ends after `index`: play out what is there, then pause. */
+    function ended(index) {
+      lastIndex = Math.max(index, next - 1)
+      for (const k of [...inflight.keys(), ...pending.keys()]) if (k > lastIndex) inflight.delete(k), pending.delete(k)
+      // Nothing of this play scheduled (it started past the end), or its last sound already ended: paused now.
+      if (endedIndex >= lastIndex || !entries.length) finish()
     }
 
     /**
@@ -254,9 +338,12 @@
     function refused(index, reason, text) {
       if (reason === 'rate' && !retried.has(index)) {
         retried.add(index)
+        backoff.add(index)
         const e = epoch
         timers.setTimeout(() => {
-          if (e === epoch) want(index)
+          if (e !== epoch) return
+          backoff.delete(index)
+          fill()
         }, RATE_RETRY_MS)
         return
       }
@@ -273,7 +360,7 @@
         const length = p.samples.length / p.rate
         if (off >= length) {
           // A seek past the end of a short last part: nothing left to play.
-          if (p.last) return finish()
+          if (p.last || index === lastIndex) return finish()
           continue
         }
         const buf = ac.createBuffer(1, p.samples.length, p.rate)
@@ -290,6 +377,7 @@
         }
         src.start(when, off)
         const dur = buf.duration - off
+        if (p.last) lastEndT = index * PART + off + dur
         entries.push({ index, when, off, dur })
         if (entries.length > AHEAD + 4) entries.shift()
         sources.push(src)
@@ -298,8 +386,13 @@
         const e = epoch
         src.onended = () => {
           if (e !== epoch) return
+          endedIndex = Math.max(endedIndex, index)
           if (p.last) return finish()
-          for (let k = 1; k <= AHEAD + 1; k++) want(index + k)
+          if (lastIndex !== null && index >= lastIndex) {
+            lastEndT = index * PART + off + dur
+            return finish()
+          }
+          fill()
         }
         if (st.play === 'loading') setState({ play: 'playing' })
       }
@@ -310,13 +403,16 @@
       for (const ask of inflight.values()) {
         if (now - ask.at > STALL_MS) return fail('stall', 'No answer from Listen for 3 seconds.')
       }
-      if (st.play === 'playing') emitPosition()
+      if (st.play === 'playing') {
+        fill()
+        emitPosition()
+      }
     }
 
     function seek(t) {
       const a = audio()
       if (!a) return
-      t = Math.max(0, Math.min(Number(t) || 0, a.seconds))
+      t = Math.max(0, Math.min(Number(t) || 0, endT(a)))
       if (st.play === 'playing' || st.play === 'loading') {
         // The sound stops and the position moves at once; the asks wait until the scrubber rests.
         halt()
