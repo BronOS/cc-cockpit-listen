@@ -427,3 +427,18 @@ test('a line\'s clip: the owner\'s copy gets the line\'s own stretch of the reco
   const last = w.ov.to('c1').filter((m) => m.type === 'listen.clipAudio').pop()
   assert.deepEqual([last.epoch, last.error], [9, 'gone'])
 })
+
+test('the same name confirmed twice (Recognise voices on): the first Undo stands and undoes the naming', async () => {
+  const f = setup()
+  await f.ccc(['names', A, '-'], { stdin: JSON.stringify(PROPOSALS) })
+  const d1 = await f.name('Speaker 4', 'Lena')
+  assert.ok(d1.undo, d1.text)
+  const d2 = await f.name('Speaker 4', 'Lena')
+  assert.equal(d2.ok, true, d2.text)
+  assert.deepEqual(d2.undo, d1.undo, 'the voice sample written again is not a change of its own')
+  const d3 = (await f.win()).send({ type: 'listen.undo', op: d1.undo.op })
+  assert.equal(d3.ok, true, d3.text)
+  assert.ok(!(f.json('names.json').confirmed || {})['Speaker 4'])
+  assert.equal(f.json('voices.json', f.meetings).people.flatMap((p) => p.samples).length, 0, 'the sample taken back')
+  assert.match(f.read('transcript.md'), /\*\*Speaker 4:\*\* Nothing from me/)
+})
