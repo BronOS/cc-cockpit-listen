@@ -1,0 +1,189 @@
+'use strict'
+// Checks of the meeting window as built, each from a run of the real window (a test cockpit, the fixture meetings of
+// scripts/make-test-meeting.mjs) brought down to the smallest reproduction: what the person sees against design.md.
+//  - Rows: a line the host left as `Speaker N` under a voice-named label (N.view: doubt why 'left') is drawn with the
+//    label's name; design §3 says the "?" marks exactly that line, so it must read `Speaker N`. Ask and transcript.md
+//    already say `Speaker N` for it; only the window says the name.
+//  - The speaker box: a change made while the box is open (a tick, the Confirm that opens it) reaches the page as a
+//    delta, and the open box keeps drawing the view from before it ("0 of 3 picked" after a tick, a fourth tick still
+//    enabled; "Suggested by Claude: not a name until you confirm it" after Confirm). Reopening shows the right state.
+const nodeTest = require('node:test')
+// Every test has a time cap, so a red test fails in seconds even when a fake loops.
+const test = (name, fn, ms = 5000) => nodeTest(name, { timeout: ms }, fn)
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const vm = require('node:vm')
+const { spawnSync } = require('node:child_process')
+
+const ROOT = path.join(__dirname, '..')
+const R = require('../overlay/rows.js')
+const B = require('../overlay/box.js')
+const S = require('../overlay/summary.js')
+const RL = require('../overlay/rail.js')
+const M = require('../overlay/meeting.js')
+const LOGIC = require('../overlay/logic.js')
+const N = require('../lib/naming.js')
+const dom = () => import('./helpers/kit-fake-dom.mjs')
+
+function loadKit() {
+  const sandbox = { setTimeout, clearTimeout, setInterval, clearInterval }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'kit', 'dist', 'cc-kit.js'), 'utf8'), sandbox)
+  return sandbox.ccKit
+}
+const kit = loadKit()
+
+// ---------- rows: the left line ----------
+
+test('rows: a line the host left as Speaker N under a voice-named label reads Speaker N, with its "?"', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'listen-left-'))
+  try {
+    // The standard fixture with known voices: Speaker 3 is Ruth by voice, Speaker 4 Tomas, and two of their lines are
+    // left as Speaker 3 / Speaker 4 because their own voice does not confirm the name (tone speech: no `say` needed).
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'make-test-meeting.mjs'), home, 'standard', '--speech', 'tone', '--known'], { encoding: 'utf8', timeout: 50000 })
+    assert.equal(r.status, 0, r.stderr)
+    const dir = path.join(home, '2026-12-11_093000')
+    const view = N.view(dir, { voicesFile: path.join(home, 'voices.json'), meeting: path.basename(dir) })
+    const left = view.lines.filter((l) => l.doubt && l.doubt.why === 'left')
+    // Positive control: the fixture does produce left lines under named labels (else this test proves nothing).
+    assert.ok(left.length >= 2, 'the fixture has left lines')
+    for (const l of left) assert.ok(view.labels.find((x) => x.label === l.label && x.name), l.label + ' is named')
+    for (const l of left) {
+      const row = M.rowOf(l, view, (label) => B.shownName(view, label), () => false, null)
+      assert.equal(row.doubt, true, 'the "?" is drawn')
+      assert.equal(row.who, l.speaker, 'line ' + l.i + ': drawn "' + row.who + '", the host says "' + l.speaker + '"')
+    }
+    // A line of the same label that the voice confirms keeps the name (the rule must not unname the whole label).
+    const kept = view.lines.find((l) => l.label === left[0].label && !l.doubt)
+    assert.equal(M.rowOf(kept, view, (label) => B.shownName(view, label), () => false, null).who, B.shownName(view, kept.label))
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}, 60000)
+
+// ---------- the speaker box follows the host's changes ----------
+
+const VIEW = {
+  pass: 'p1',
+  audio: true,
+  recognise: true,
+  measured: true,
+  known: ['Lena', 'Ruth', 'Tomas'],
+  labels: [
+    { label: 'Me', name: null, source: null },
+    { label: 'Speaker 1', name: 'Sam', source: 'confirmed' },
+    { label: 'Speaker 2', name: null, source: null },
+  ],
+  suggested: [{ label: 'Speaker 2', name: 'Lena', quote: 'Lena, anything?', time: 9, line: 1 }],
+  lines: [
+    { i: 0, start: 0, end: 8, label: 'Speaker 1', speaker: 'Sam', text: "Okay, let's start.", fix: null },
+    { i: 1, start: 9, end: 16, label: 'Speaker 1', speaker: 'Sam', text: 'Lena, anything from you?', fix: null },
+    { i: 2, start: 17, end: 24, label: 'Speaker 1', speaker: 'Sam', text: 'Then the office.', fix: null },
+    { i: 3, start: 25, end: 32, label: 'Speaker 1', speaker: 'Sam', text: 'And then hiring.', fix: null },
+    { i: 4, start: 33, end: 45, label: 'Speaker 2', speaker: 'Speaker 2', text: 'Not much, the notes are done.', fix: null },
+  ],
+  clips: {
+    'Speaker 1': [0, 1, 2, 3].map((i) => ({ i, start: i * 8 + (i ? 1 : 0), end: i * 8 + 8, seconds: 7, measured: true, ticked: false })),
+    'Speaker 2': [{ i: 4, start: 33, end: 45, seconds: 12, measured: true, ticked: false }],
+  },
+}
+
+function fakeSession(state) {
+  const handlers = new Map()
+  const calls = []
+  let req = 0
+  const s = {
+    calls,
+    state: () => state,
+    on: (ev, fn) => {
+      if (!handlers.has(ev)) handlers.set(ev, new Set())
+      handlers.get(ev).add(fn)
+      return () => handlers.get(ev).delete(fn)
+    },
+    emit: (ev, x) => {
+      for (const fn of handlers.get(ev) || []) fn(x)
+    },
+    set: (next) => (state = next),
+  }
+  for (const k of ['name', 'fix', 'tick', 'reject', 'forget', 'undo', 'prepare', 'cancel', 'transcribe', 'reveal', 'trash', 'retry']) {
+    s[k] = (x) => {
+      if (calls.length > 100) throw new Error('the page asked more than 100 times')
+      calls.push([k, x])
+      return ++req
+    }
+  }
+  return s
+}
+function fakePlayer() {
+  const st = { play: 'paused', clip: null, underruns: 0 }
+  const p = { state: () => st, on: () => () => {}, position: () => 0, dispose: () => {} }
+  for (const k of ['play', 'pause', 'toggle', 'seek', 'playLine', 'playClip']) p[k] = () => {}
+  return p
+}
+
+async function page() {
+  const D = await dom()
+  const doc = new D.FakeDocument()
+  const panel = D.fakePanel()
+  panel.view = { remote: false }
+  const state = { access: 'owner', meeting: { date: 'Fri 11 Dec 09:30', seconds: 300, kind: 'transcript' }, view: VIEW, draft: null, analysis: null, prep: { state: 'none' }, audio: { ok: true, seconds: 300 }, busy: false, notesSent: null }
+  const session = fakeSession(state)
+  const P = M.mount({ doc, win: {}, panel, kit, session, player: fakePlayer(), logic: LOGIC, Rows: R, Box: B, Summary: S, Rail: RL, setTimeout: () => 0, clearTimeout: () => {} })
+  session.emit('init', { access: 'owner', tab: 'notes', person: '', features: { notes: true, ask: true, discuss: true } })
+  session.emit('state', state)
+  await D.flush()
+  const pop = () => [...D.all(doc.body)].find((e) => /(^| )pop( |$)/.test(e.getAttribute('class') || ''))
+  /** The host's answer as the page gets it: the new view (session state), then the delta and the done. */
+  const host = (view, delta, done) => {
+    session.set({ ...session.state(), view })
+    session.emit('delta', { pass: view.pass, lines: [], labels: false, clips: false, suggested: false, rejected: false, known: false, busy: false, notesSent: false, ...delta })
+    if (done) session.emit('done', done)
+  }
+  return { D, doc, session, P, pop, host }
+}
+
+const ticked = (view, label, n) => ({ ...view, clips: { ...view.clips, [label]: view.clips[label].map((c, k) => ({ ...c, ticked: k < n })) } })
+const off = (cb) => cb.getAttribute('disabled') !== null
+const boxes = (D, pop) => D.byTag(pop, 'input').filter((x) => x.getAttribute('type') === 'checkbox')
+
+test('box: a tick made in the open box shows in it: the count, and the fourth disabled with its reason', async () => {
+  const { D, session, P, pop, host } = await page()
+  D.button(P.rows.rowOf(0), 'Sam').click()
+  assert.ok(pop(), 'the box is open')
+  assert.match(pop().textContent, /0 of 3 picked/)
+  let n = 0
+  for (const k of [0, 1, 2]) {
+    const cb = boxes(D, pop())[k]
+    cb.checked = true
+    cb.dispatch('change')
+    assert.deepEqual(session.calls.at(-1), ['tick', { index: k, on: true }])
+    n++
+    host(ticked(VIEW, 'Speaker 1', n), { clips: true }, { req: n, kind: 'tick', ok: true, text: 'Added as a voice sample' })
+  }
+  assert.ok(pop(), 'the box stays open after a tick')
+  assert.match(pop().textContent, /3 of 3 picked/, 'the open box counts the ticks the host took')
+  const fourth = boxes(D, pop())[3]
+  assert.equal(off(fourth), true, 'a fourth tick is disabled')
+  assert.match(fourth.parentNode.getAttribute('title') || '', /Untick one to pick another/)
+  // Positive control: the same view drawn fresh (close and reopen) shows exactly that.
+  P.box.close()
+  D.button(P.rows.rowOf(0), 'Sam').click()
+  assert.match(pop().textContent, /3 of 3 picked/)
+  assert.equal(off(boxes(D, pop())[3]), true)
+})
+
+test('box: Confirm opens the box on the confirmed name, not the suggestion', async () => {
+  const { D, session, P, pop, host } = await page()
+  D.button(P.rail, 'Confirm').click()
+  assert.deepEqual(session.calls.at(-1), ['name', { label: 'Speaker 2', name: 'Lena' }])
+  // The host names Speaker 2 Lena: the done (which opens the box) and the delta that carries the new labels, in the
+  // order seen in the real window (the box came up saying "Suggested by Claude").
+  const named = { ...VIEW, labels: VIEW.labels.map((l) => (l.label === 'Speaker 2' ? { ...l, name: 'Lena', source: 'confirmed' } : l)), suggested: [] }
+  session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'o1' } })
+  host(named, { labels: true, suggested: true })
+  assert.ok(pop(), 'the box is open on the clips')
+  assert.doesNotMatch(pop().textContent, /Suggested by Claude/, 'the box still says the name is only a suggestion')
+  assert.match(pop().textContent, /Named by you/)
+})
