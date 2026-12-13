@@ -1255,3 +1255,57 @@ test('ui: an answer that changed nothing and brings no Undo leaves the standing 
   session.emit('done', { req: 4, kind: 'forget', ok: true, text: 'Forgot Lena' })
   assert.match(toastEl(D, doc).textContent, /Forgot Lena/)
 })
+
+test('ui: a patched row is drawn exactly as a fresh render of the same state (seeded random deltas)', async () => {
+  const { FakeDocument } = await dom()
+  // A small seeded generator (mulberry32): the same deltas on every run, so a failure names its step.
+  let seed = 20261213
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const pick = (xs) => xs[Math.floor(rnd() * xs.length)]
+  const make = () => {
+    const doc = new FakeDocument()
+    const root = doc.createElement('div')
+    doc.body.appendChild(root)
+    const rows = R.create({ doc, kit, root, nameOf: (r) => r.who.replace(/\?$/, ''), on: {}, setTimeout: () => 0, clearTimeout: () => {} })
+    return rows
+  }
+  /** An element as drawn: its tag, every attribute (class as a set of words), and its children in order. */
+  const shape = (n) => {
+    if (n.nodeType === 3) return JSON.stringify(n.nodeValue)
+    const attrs = [...n.attrs].map(([k, v]) => k + '=' + (k === 'class' ? v.split(' ').filter(Boolean).sort().join(' ') : v)).sort()
+    return n.tagName.toLowerCase() + '[' + attrs.join(',') + '](' + Array.from(n.childNodes).map(shape).join(',') + ')'
+  }
+  const field = () => ({
+    who: pick(['Sam', 'Lena?', 'Speaker 2', 'Ruth', 'Me', 'Speaker 3']),
+    whoClass: pick(['', 'sg', 'un']),
+    colour: pick([null, 0, 1, 2, 3]),
+    label: pick(['Speaker 1', 'Speaker 2', 'Me', null]),
+    gone: rnd() < 0.3,
+    goneText: pick(['', 'left out: the call\'s echo', 'left out: the call\'s echo (Lena\'s voice)']),
+    doubt: rnd() < 0.4,
+  })
+  let state = Array.from({ length: 12 }, (_, i) => ({ i, start: i * 5, words: 'Line ' + i + ' of the stand-in meeting.', ...field() }))
+  state = state.map((r) => ({ ...r, spk: r.who }))
+  const patched = make()
+  patched.render(state, { audio: true })
+  for (let step = 0; step < 300; step++) {
+    // Some rows change some fields; the rest are sent as they are (a naming sends every row).
+    state = state.map((r) => {
+      if (rnd() < 0.5) return r
+      const f = field()
+      const next = { ...r }
+      for (const k of Object.keys(f)) if (rnd() < 0.5) next[k] = f[k]
+      next.spk = next.who
+      return next
+    })
+    assert.equal(patched.patch(state), true)
+    const fresh = make()
+    fresh.render(state, { audio: true })
+    for (const r of state) assert.equal(shape(patched.rowOf(r.i)), shape(fresh.rowOf(r.i)), 'step ' + step + ', row ' + r.i)
+  }
+}, 20000)
