@@ -686,7 +686,8 @@ test("host: another window's pass shows here as running, refuses a second, and i
   const name = '2026-12-02_090000'
   const dir = path.join(f.meetings, name)
   meeting(dir, 12)
-  const id = K.takePass(f.home, dir)
+  const held = K.takePass(f.home, dir)
+  assert.ok(held, 'the other window holds the pass')
   await f.panel({ type: 'open', name }, 'desktop', 'owner')
   const ov = f.overlay.started[0]
   ov.connect(OWNER_C1)
@@ -696,7 +697,7 @@ test("host: another window's pass shows here as running, refuses a second, and i
   assert.equal(f.postsTo('desktop').filter((m) => m.type === 'meetings').pop().list[0].prepared, 'running')
   await f.panel({ type: 'prepare', name }, 'desktop', 'owner')
   assert.match(f.postsTo('desktop').pop().text, /another window/)
-  K.releasePass(f.home, dir, id)
+  K.releasePass(held)
   await ticks(f.h, 1)
   assert.equal(lastPrep(ov).state, 'none', 'the other window ended: Prepare shows again')
 })
