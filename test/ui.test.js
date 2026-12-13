@@ -491,7 +491,7 @@ async function page(stateOver = {}, o = {}) {
   const session = fakeSession(state)
   const player = fakePlayer(o.play)
   const timers = []
-  const P = M.mount({ doc, win: {}, panel, kit, session, player, logic: LOGIC, Rows: R, Box: B, Summary: S, Rail: RL, setTimeout: (fn) => (timers.push(fn), timers.length), clearTimeout: () => {} })
+  const P = M.mount({ doc, win: {}, panel, kit: o.kit || kit, session, player, logic: LOGIC, Rows: R, Box: B, Summary: S, Rail: RL, setTimeout: (fn) => (timers.push(fn), timers.length), clearTimeout: () => {} })
   session.emit('init', { access: state.access, tab: 'notes', person: '', features: { notes: true, ask: true, discuss: true } })
   session.emit('state', state)
   await D.flush()
@@ -740,7 +740,7 @@ test('ui: the box drawn again stays where it was, keeps the clip playing and the
   player.emit('state', { play: 'paused', clip: 1, underruns: 0 })
   session.emit('delta', { pass: 'p1', clips: true })
   const b = theBox(D, doc)
-  assert.ok(b !== first, 'drawn again')
+  assert.ok(b === first, 'drawn again in place: the same element')
   assert.equal(b.style.left, '312px')
   assert.equal(b.style.top, '140px')
   const again = D.byTag(b, 'input').find((x) => x.getAttribute('type') === 'text')
@@ -926,11 +926,14 @@ test('ui: ˄ ˅ step only through the hits the speaker filter shows', async () =
   P.spk.dispatch('change')
   P.q.value = 'the'
   P.q.dispatch('input')
-  assert.equal(P.cnt.textContent, '2 of 2', 'the first hit shown is Ruth\'s')
+  assert.equal(P.cnt.textContent, '1 of 1', 'the count covers the rows the filter shows: Ruth\'s')
   P.step(1)
-  assert.equal(P.cnt.textContent, '2 of 2', 'Lena\'s hidden line is skipped')
+  assert.equal(P.cnt.textContent, '1 of 1', 'Lena\'s hidden line is skipped')
   P.step(-1)
-  assert.equal(P.cnt.textContent, '2 of 2')
+  assert.equal(P.cnt.textContent, '1 of 1')
+  P.spk.value = ''
+  P.spk.dispatch('change')
+  assert.match(P.cnt.textContent, /^\d of 2$/, 'every hit again once the filter is cleared')
 })
 
 // ---------- the panel page, run as the app runs it ----------
@@ -980,4 +983,188 @@ test('panel: a state message keeps the hit list as it is when the hits did not c
   send({ type: 'state', installed: true, folder: { path: '/x' } })
   send({ type: 'meetings', list: [{ name: 'm1', date: 'Fri 11 Dec', seconds: 60, transcript: true, audio: true }] })
   assert.ok(D.byTag(doc.getElementById('meetings'), 'ul')[0] === list, 'the same list element')
+})
+
+
+// ---------- the window after review: places, passes, filters and lengths ----------
+
+test('ui: the summary keeps its paragraphs, and an item\'s due goes inside its sentence', async () => {
+  const { byTag } = await dom()
+  const x = await card({ kind: 'transcript', prep: { state: 'done' }, analysis: { analysis: { ...ANALYSIS, summary: 'Weekly status.\n\nThe landlord sent a new quote.', actions: [{ t: 1, line: 0, text: 'Send the numbers to the team.', who: { label: 'Speaker 4' }, due: 'Monday' }] }, stale: false } })
+  const paras = byTag(x.root, 'p').filter((p) => /sumtext/.test(p.getAttribute('class') || ''))
+  assert.deepEqual(paras.map((p) => p.textContent), ['Weekly status.', 'The landlord sent a new quote.'])
+  assert.match(x.root.textContent, /Tomas: Send the numbers to the team, Monday\./)
+})
+
+test('ui: a pass running in another window shows no Cancel and says where to cancel it', async () => {
+  const { labelOf, byTag } = await dom()
+  const x = await card({ kind: 'transcript', prep: { state: 'running', elsewhere: true }, analysis: null })
+  assert.deepEqual(byTag(x.root, 'button').map(labelOf), [])
+  assert.match(x.root.textContent, /in another window/)
+  const own = await card({ kind: 'transcript', prep: { state: 'running' }, analysis: null })
+  assert.deepEqual(byTag(own.root, 'button').map(labelOf), ['Cancel'], 'this window\'s own pass keeps its Cancel')
+})
+
+test('ui: a line left as its label under a voice-named label reads the label with "?", with no fresh match', async () => {
+  // Recognise voices off: the host sends no doubt, but the transcript still says Speaker 3 for that line.
+  const v = clone(VIEW)
+  v.recognise = false
+  v.lines.push({ i: 5, start: 60, end: 66, label: 'Speaker 3', speaker: 'Speaker 3', text: 'One more thing on invoices.', fix: null })
+  const { P } = await page({ view: v })
+  assert.equal(P.rows.rowOf(5).childNodes[1].textContent, 'Speaker 3')
+  assert.ok(P.rows.rowOf(5).childNodes.some((c) => /(^| )doubt( |$)/.test(c.getAttribute && (c.getAttribute('class') || ''))), 'with its ?')
+  assert.equal(P.rows.rowOf(4).childNodes[1].textContent, 'Ruth', 'the label\'s other lines keep the name')
+  assert.equal(P.rows.rowOf(2).childNodes[1].textContent, 'Lena?', 'an unnamed label\'s lines are not "left"')
+})
+
+test('ui: the box and a row menu opened on one transcript send nothing once another arrives', async () => {
+  const { doc, session, P, D } = await page()
+  P.box.open(VIEW, 'Speaker 1', 0, null, {})
+  // Transcribe again lands while the box is open; the click comes before the page drew the new state.
+  session.set({ ...session.state(), view: { ...clone(VIEW), pass: 'p2' } })
+  const before = session.calls.length
+  D.byTag(theBox(D, doc), 'button').find((b) => /^Every line/.test(b.textContent)).click()
+  assert.deepEqual(session.calls.slice(before), [], 'nothing named on the new transcript')
+  assert.match(toastEl(D, doc).textContent, /transcript changed/)
+  // Drawn: an open box closes with the transcript it was opened on.
+  session.emit('state', session.state())
+  P.box.open(session.state().view, 'Speaker 1', 0, null, {})
+  assert.ok(theBox(D, doc))
+  session.set({ ...session.state(), view: { ...clone(VIEW), pass: 'p3' } })
+  session.emit('state', session.state())
+  assert.ok(theBox(D, doc) === undefined, 'closed with its transcript')
+  // A row's ⋯ menu picked after a new transcript arrived sends nothing either.
+  const m = P.lineMenu(2, null)
+  session.set({ ...session.state(), view: { ...clone(VIEW), pass: 'p4' } })
+  const n = session.calls.length
+  D.byTag(m, 'button').find((b) => b.textContent === 'This was…').click()
+  const was = dialogs(D, doc).concat([...D.all(doc.body)]).find((e) => e.getAttribute && e.getAttribute('aria-label') === 'This line was')
+  assert.ok(was === undefined, 'no This line was… list for the old line')
+  assert.equal(session.calls.length, n)
+})
+
+test('ui: the box Confirm opens sits by its label\'s row as it is after the naming, never in the corner', async () => {
+  const { doc, session, P, D } = await page()
+  const proto = Object.getPrototypeOf(P.rail)
+  const had = Object.prototype.hasOwnProperty.call(proto, 'getBoundingClientRect')
+  const orig = proto.getBoundingClientRect
+  try {
+    // The rail's own rows have a place; a button that left the page measures 0 × 0 (the Confirm clicked).
+    proto.getBoundingClientRect = function () {
+      const on = this.parentNode && this.getAttribute && this.getAttribute('data-label') === 'Speaker 2'
+      return on ? { left: 820, top: 300, right: 990, bottom: 324, width: 170, height: 24 } : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
+    }
+    D.button(P.rail, 'Confirm').click()
+    session.set({ ...session.state(), view: NAMED })
+    session.emit('delta', { pass: 'p1', lines: [2, 3], labels: true })
+    session.emit('done', { req: 1, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'o' } })
+    let b = theBox(D, doc)
+    assert.ok(b)
+    assert.equal(b.style.left, '572px', 'by the rail row, kept inside the window')
+    assert.equal(b.style.top, '330px', 'under it')
+    // Narrow: the rail does not show and no row of the label is on screen: the box centres itself.
+    b.remove()
+    P.box.close()
+    proto.getBoundingClientRect = function () {
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }
+    }
+    session.set({ ...session.state(), view: VIEW })
+    session.emit('state', session.state())
+    D.button(P.rail, 'Confirm').click()
+    session.set({ ...session.state(), view: NAMED })
+    session.emit('delta', { pass: 'p1', lines: [2, 3], labels: true })
+    session.emit('done', { req: 2, kind: 'name', ok: true, text: 'Speaker 2 is Lena', undo: { op: 'o' } })
+    b = theBox(D, doc)
+    assert.notEqual(b.style.left, '8px')
+    assert.equal(b.style.left, '290px', 'centred')
+  } finally {
+    if (had) proto.getBoundingClientRect = orig
+    else delete proto.getBoundingClientRect
+  }
+})
+
+test('ui: a note card scrolls to its note (the kit\'s focus too), and shows a row the speaker filter hid', async () => {
+  const focused = []
+  const spy = Object.create(kit)
+  Object.defineProperty(spy, 'focusNote', { value: (r, id) => (focused.push(id), kit.focusNote(r, id)) })
+  const { doc, panel, P, D } = await page({}, { kit: spy })
+  const lay = P.rows.layout()
+  const at = lay.starts[2] + 'Not much, '.length
+  const k = kit.makeAnchor(lay.full, at, at + 'the notes'.length)
+  const note = { id: 'n1', quote: '00:14 Lena?: the notes', anchor: { ...k.anchor, t: 14, lineFrom: 2, lineTo: 2 }, text: '', rev: 1, author: { access: 'owner' } }
+  panel.pushNotes({ global: '', notes: [note], rev: 1 })
+  await D.flush()
+  {
+    let scrolled = 0
+    P.rows.rowOf(2).scrollIntoView = () => scrolled++
+    P.spk.value = 'Sam'
+    P.spk.dispatch('change')
+    assert.ok(P.rows.rowOf(2).hidden, 'the filter hides Lena\'s row')
+    ;[...D.all(doc.body)].find((e) => /cc-kit-note-q/.test(e.getAttribute('class') || '')).click()
+    assert.equal(P.spk.value, '', 'the filter is cleared')
+    assert.ok(!P.rows.rowOf(2).hidden, 'the row shows')
+    assert.deepEqual(focused, ['n1'], 'the kit focuses the note')
+    assert.ok(scrolled >= 1, 'the row is scrolled to')
+    assert.match(P.rows.rowOf(2).getAttribute('class'), /flash/)
+  }
+})
+
+test('ui: a clip of 5 s by the host\'s rule can be ticked (8.2 − 3.2 is 4.999… in floating point)', () => {
+  assert.equal(B.tickState(VIEW, 'Speaker 1', { start: 3.2, end: 8.2, measured: true }).can, true)
+  assert.equal(B.tickState(VIEW, 'Speaker 1', { start: 0, end: 4.996, measured: true }).why, '4 s · too short')
+})
+
+test('ui: New name… on a line moved to a name with no speaker here names that line, not its old speaker', async () => {
+  const v = clone(VIEW)
+  v.lines[3] = { ...v.lines[3], speaker: 'Tomas', fix: 'moved' }
+  const { doc, session, P, D } = await page({ view: v })
+  D.byTag(P.lineMenu(3, null), 'button').find((b) => b.textContent === 'This was…').click()
+  const was = [...D.all(doc.body)].find((e) => e.getAttribute && e.getAttribute('aria-label') === 'This line was')
+  D.byTag(was, 'button').find((b) => b.textContent === 'New name…').click()
+  assert.ok(theBox(D, doc) === undefined, 'not the box of Speaker 2, where the line was before')
+  const box = dialogs(D, doc).find((e) => e.getAttribute('aria-label') === 'Name this line')
+  assert.ok(box)
+  const input = D.byTag(box, 'input')[0]
+  input.value = 'Tom'
+  D.button(box, 'This line only').click()
+  assert.deepEqual(session.calls.at(-1), ['name', { index: 3, name: 'Tom' }])
+})
+
+test('ui: the box drawn again keeps a Not this speaker… list open and the focus on the clip ticked', async () => {
+  const { doc, session, P, D } = await page()
+  P.box.open(NAMED, 'Speaker 2', null, null, {})
+  session.set({ ...session.state(), view: NAMED })
+  const b = theBox(D, doc)
+  D.byTag(b, 'button').find((x) => x.textContent === 'Not this speaker…').click()
+  const list = () => [...D.all(doc.body)].find((e) => e.getAttribute && e.getAttribute('aria-label') === 'This line was')
+  assert.ok(list(), 'the list is open')
+  const cb = checkboxes(D, b)[0]
+  doc.activeElement = cb // the fake document keeps no focus: the tick had it
+  const ticked = clone(NAMED)
+  ticked.clips['Speaker 2'][0].ticked = true
+  session.set({ ...session.state(), view: ticked })
+  session.emit('delta', { pass: 'p1', clips: true })
+  assert.ok(theBox(D, doc) === b, 'the same box')
+  assert.ok(list(), 'the list is still open')
+  const again = checkboxes(D, theBox(D, doc))[0]
+  assert.equal(again.checked, true)
+  assert.equal(again.focused, 1, 'the ticked clip keeps the focus')
+})
+
+test('ui: the scrubber and the time follow the player\'s length as a recording grows', async () => {
+  const { player, P, D } = await page()
+  const time = [...D.all(P.bar)].find((e) => e.getAttribute && e.getAttribute('class') === 'time')
+  assert.match(time.textContent, /\/ 05:00$/)
+  player.length = () => 420
+  player.emit('length', { seconds: 420 })
+  assert.match(time.textContent, /\/ 07:00$/)
+})
+
+test('ui: at 1000 px the bar keeps one row: the player gives way and its time never shrinks into the scrubber', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'overlay', 'meeting.css'), 'utf8')
+  const narrow = css.slice(css.indexOf('@media (max-width: 1099px)'), css.indexOf('@media (max-width: 699px)'))
+  assert.match(narrow, /\.player \{ flex-basis: 200px; \}/)
+  assert.match(narrow, /\.search \.q \{ width: 200px; \}/)
+  assert.match(narrow, /\.spk \{ max-width: 150px; \}/)
+  assert.match(css, /\.time \{[^}]*white-space: nowrap;[^}]*flex: none;/)
 })

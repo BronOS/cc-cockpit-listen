@@ -54,11 +54,16 @@
     const draft = !view
     let who
     let cls = ''
+    // A line the voice check left out of a voice-named label keeps "Speaker N" in the transcript while its label's other
+    // lines carry the name. That needs no fresh match (the host's doubt does, so it is gone with Recognise voices off or
+    // after Forget all): the line's own speaker is its label while the label shows a name.
+    const labelName = !draft && line.label ? shownName(line.label) : ''
+    const left = !draft && !line.fix && line.label !== 'Me' && ((line.doubt && line.doubt.why === 'left') || (line.speaker === line.label && !!labelName && labelName !== line.label && !/\?$/.test(labelName)))
     if (draft) who = line.speaker || ''
     else if (line.label === 'Me' || line.fix === 'me') who = 'Me'
-    else if (line.doubt && line.doubt.why === 'left' && !line.fix) {
-      // The voice check left this line out of the recognised person: it is the label's, as the transcript says.
-      who = line.label
+    else if (left) {
+      // It is the label's, as the transcript says, with its "?".
+      who = /^Speaker \d+$/.test(String(line.speaker || '')) ? line.speaker : line.label
       cls = 'un'
     } else if (line.speaker && line.speaker !== line.label) who = line.speaker
     else {
@@ -78,7 +83,7 @@
       whoClass: cls,
       gone,
       goneText: gone ? 'left out: the call\'s echo' + (as && as !== 'Me' ? ' (' + as.replace(/\?$/, '') + '\'s voice)' : '') : '',
-      doubt: !draft && !!line.doubt && !gone,
+      doubt: !draft && (!!line.doubt || left) && !gone,
       colour: !draft && colourOf ? colourOf(view, (labelOf ? labelOf(view, line) : line.fix === 'me' ? 'Me' : null) || line.label) : null,
     }
   }
@@ -169,6 +174,10 @@
     let pos = 0
 
     const view = () => (st && st.view) || null
+    const sessionPass = () => {
+      const s = session.state()
+      return s && s.view ? s.view.pass : undefined
+    }
     const draft = () => !!(st && st.meeting && st.meeting.kind === 'draft')
     const lines = () => (view() ? view().lines : st && st.draft ? st.draft.lines : [])
     const shownName = (label) => Box.shownName(view(), label)
@@ -234,6 +243,8 @@
     })
     const box = Box.create({
       doc,
+      // The transcript the session sends with now (its state, which may be ahead of what the page drew).
+      pass: () => sessionPass(),
       on: {
         name: (x) => session.name(x),
         fix: (x) => session.fix(x),
@@ -300,8 +311,13 @@
       drawTicks()
     }
 
+    /** The recording's length: the player's, which grows past the state's with a recording still being written. */
+    function length() {
+      const p = typeof player.length === 'function' ? player.length() : 0
+      return (Number.isFinite(p) && p > 0 ? p : 0) || (st && st.meeting && st.meeting.seconds) || (st && st.audio && st.audio.seconds) || 0
+    }
     function drawTicks() {
-      const dur = (st && st.meeting && st.meeting.seconds) || (st && st.audio && st.audio.seconds) || 0
+      const dur = length()
       ticks.replaceChildren()
       if (!dur) return
       for (const tp of topics) ticks.appendChild(el(doc, 'span', { class: 'tt', style: 'left:' + ((100 * tp.t) / dur).toFixed(3) + '%', title: tp.title }))
@@ -314,7 +330,7 @@
 
     function drawPosition(t) {
       pos = t
-      const dur = (st && st.meeting && st.meeting.seconds) || 0
+      const dur = length()
       timeEl.textContent = mmss(t) + (dur ? ' / ' + mmss(dur) : '')
       const pct = dur ? Math.min(100, (100 * t) / dur) : 0
       fill.style.width = pct + '%'
@@ -343,9 +359,18 @@
       if (!panel.notes) return
       Promise.resolve(panel.notes.add({ quote, anchor, text: '' })).then(() => toast('Note added · it goes to Claude with Discuss, then leaves the list'), (e) => toast(String((e && e.message) || 'The note was not added.'), { error: true }))
     }
+    /** A row the speaker filter hides is shown again (the filter cleared) before a jump to it. */
+    function unhide(i) {
+      const f = rows.filter()
+      if (!f) return
+      const r = rows.rows().find((x) => x.i === i)
+      if (r && r.spk !== f) setFilter('')
+    }
     function focusNote(note) {
       const at = rows.locate(note)
       if (at) {
+        const hit = rows.rows()[Rows.rowAt(rows.layout(), at.start)]
+        if (hit) unhide(hit.i)
         // The kit flashes the marked words and scrolls to them; the row flashes too, so a click always shows where.
         kit.focusNote(rows.rendered, note.id)
         const r = rows.rows()[Rows.rowAt(rows.layout(), at.start)]
@@ -356,7 +381,9 @@
       const t = note && note.anchor && Number.isFinite(note.anchor.t) ? note.anchor.t : null
       if (t === null) return
       const k = logic.lineAt(lines(), t)
-      if (k >= 0) flash(lines()[k].i)
+      if (k < 0) return
+      unhide(lines()[k].i)
+      flash(lines()[k].i)
     }
     function flash(i) {
       const r = rows.rowOf(i)
@@ -436,7 +463,7 @@
       if (e.target === main) userScroll() // a press on the scrollbar lands on the scroller itself
     })
     scrub.addEventListener('click', (e) => {
-      const dur = (st && st.meeting && st.meeting.seconds) || 0
+      const dur = length()
       const r = typeof scrub.getBoundingClientRect === 'function' ? scrub.getBoundingClientRect() : null
       if (!dur || !r || !r.width) return
       player.seek(Math.max(0, Math.min(dur, ((e.clientX - r.left) / r.width) * dur)))
@@ -463,9 +490,14 @@
         hitAt = same >= 0 ? same : firstVisible(Math.min(hitAt, hitList.length - 1), 1)
       }
       rows.markHits(hits.lines, hitList[hitAt] && hitList[hitAt].topic === undefined ? hitList[hitAt].i : -1)
-      cnt.textContent = countText(query, hits.count, hitAt)
+      drawCount()
       drawTicks()
       if (jump) showHit()
+    }
+    /** "2 of 5": the hits the speaker filter shows, and the one the person is on among them. */
+    function drawCount() {
+      const shown = hitList.filter(visible)
+      cnt.textContent = countText(q.value, shown.length, hitList[hitAt] ? shown.indexOf(hitList[hitAt]) : -1)
     }
     function showHit() {
       const h = hitList[hitAt]
@@ -496,7 +528,7 @@
       if (next < 0) return
       hitAt = next
       rows.markHits(hits.lines, hitList[hitAt].topic === undefined ? hitList[hitAt].i : -1)
-      cnt.textContent = countText(q.value, hits.count, hitAt)
+      drawCount()
       showHit()
     }
     let wasQuery = false
@@ -522,6 +554,10 @@
     function setFilter(v) {
       spk.value = v
       rows.setFilter(v || null)
+      // The count and the hit the person is on follow what shows.
+      if (hitList.length && hitList[hitAt] && !visible(hitList[hitAt])) hitAt = firstVisible(hitAt, 1)
+      if (hitList.length) rows.markHits(hits.lines, hitList[hitAt] && hitList[hitAt].topic === undefined ? hitList[hitAt].i : -1)
+      drawCount()
     }
     spk.addEventListener('change', () => setFilter(spk.value))
 
@@ -583,6 +619,7 @@
     function lineMenu(i, anchor) {
       const line = lines().find((l) => l.i === i)
       if (!line) return null
+      const opened = sessionPass()
       const items = []
       if (!draft() && view() && canWrite) {
         const gone = Rail.isGone(line)
@@ -595,7 +632,37 @@
         if (items.length) items.push({ sep: true })
         items.push({ label: 'Note this line', run: () => noteLine(i, anchor) })
       }
+      // Line numbers name other lines in another transcript: an item picked after one arrived sends nothing.
+      for (const it of items) if (it.run) {
+        const run = it.run
+        it.run = () => (sessionPass() === opened ? run() : toast('The transcript changed since this opened: open it again.'))
+      }
       return items.length ? popMenu(items, anchor, 'Line actions') : null
+    }
+    /**
+     * Where a box opened by the page (not by a click on a row) goes: the label's row in the rail when it shows, else the
+     * label's transcript row nearest the middle of the window, else nowhere (the box centres itself).
+     */
+    function labelAnchor(label) {
+      const shown = (e) => {
+        const r = e && typeof e.getBoundingClientRect === 'function' ? e.getBoundingClientRect() : null
+        return r && (r.width > 0 || r.height > 0) && r.bottom > 0 && r.top < (win.innerHeight || 800) ? r : null
+      }
+      for (const b of Array.from(rail.childNodes || [])) if (b.getAttribute && b.getAttribute('data-label') === label && shown(b)) return b
+      const v = view()
+      const mid = (win.innerHeight || 800) / 2
+      let best = null
+      let gap = Infinity
+      for (const l of (v && v.lines) || []) {
+        if (Box.currentLabel(v, l) !== label) continue
+        const e = rows.rowOf(l.i)
+        const r = e && !e.hidden ? shown(e) : null
+        if (r && Math.abs((r.top + r.bottom) / 2 - mid) < gap) {
+          gap = Math.abs((r.top + r.bottom) / 2 - mid)
+          best = e
+        }
+      }
+      return best
     }
     function noteLine(i, anchor) {
       const lay = rows.layout()
@@ -720,8 +787,13 @@
       if (s.status === 'loading') status.appendChild(el(doc, 'div', { class: 'cc-empty' }, el(doc, 'span', { class: 'cc-spinner', 'aria-label': 'Loading' })))
       if (s.status === 'failed') kit.mountError(status, { message: s.message || 'This meeting could not be loaded.', retry: s.retry !== false, onRetry: () => session.retry(), doc, panel })
     })
+    let shownPass
     session.on('state', (m) => {
       st = m
+      // A menu or box opened on another transcript names its lines by number: it closes when a new one arrives.
+      const p = view() ? view().pass : undefined
+      if (shownPass !== undefined && p !== shownPass) closeMenus()
+      shownPass = p
       drawAll()
     })
     session.on('delta', (d) => {
@@ -768,8 +840,9 @@
       }
       const warn = d.warn && d.warn.name ? ' · sounds like ' + d.warn.name + (Number.isFinite(d.warn.score) ? ' (' + d.warn.score.toFixed(2) + ')' : '') : ''
       if (d.text || warn) toast((d.text || '') + warn, d.undo ? { undo: () => session.undo(d.undo.op) } : {})
-      // Confirm applies at once, then opens the box on the speaker's clips to pick samples.
-      if (confirm && view()) box.open(session.state().view, confirm.label, null, confirm.anchor, { playing: player.state().clip })
+      // Confirm applies at once, then opens the box on the speaker's clips to pick samples, placed by the label's row as
+      // it is now: the Confirm button clicked left the page when the delta redrew the rail (or closed the narrow menu).
+      if (confirm && view()) box.open(session.state().view, confirm.label, null, labelAnchor(confirm.label), { playing: player.state().clip })
     })
     session.on('goto', (g) => {
       if (typeof g.query === 'string' && g.query) {
@@ -791,6 +864,10 @@
       if (box.isOpen()) box.playing(p.clip)
     })
     player.on('position', onPosition)
+    player.on('length', () => {
+      drawPosition(pos)
+      drawTicks()
+    })
     player.on('error', (x) => {
       if (x && x.message) toast(x.message, { error: true })
     })
