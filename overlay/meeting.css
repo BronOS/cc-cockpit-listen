@@ -14,7 +14,7 @@ body { margin: 0; font: var(--cc-text-m) / 1.45 var(--cc-font-ui); color: var(--
 .bar { flex: none; display: flex; align-items: center; gap: var(--cc-space-2); padding: var(--cc-space-2) var(--cc-space-3); border-bottom: 1px solid var(--cc-border); background: var(--cc-bg); flex-wrap: wrap; }
 .player { display: flex; align-items: center; gap: var(--cc-space-2); flex: 1 1 280px; min-width: 200px; }
 .play { width: 30px; height: 30px; border-radius: 50%; padding: 0; background: var(--cc-accent); color: var(--cc-accent-fg); border: 0; font-size: 12px; }
-.time { font-variant-numeric: tabular-nums; color: var(--cc-fg-muted); font-size: 12px; min-width: 84px; }
+.time { font-variant-numeric: tabular-nums; color: var(--cc-fg-muted); font-size: 12px; min-width: 84px; white-space: nowrap; flex: none; }
 .scrub { position: relative; flex: 1; min-width: 120px; height: 26px; cursor: pointer; }
 .scrub:focus-visible { outline: 2px solid var(--cc-focus); outline-offset: 2px; border-radius: var(--cc-radius-s); }
 .scrub .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--cc-surface-3); }
@@ -156,7 +156,12 @@ body { margin: 0; font: var(--cc-text-m) / 1.45 var(--cc-font-ui); color: var(--
 @media (max-width: 1099px) {
   .rail { display: none; }
   .narrow-only { display: inline-flex; }
-  .search .q { width: 220px; }
+  .search .q { width: 200px; }
+  /* One row down to about 900 px, as the mock-up at 1000 (Topics ▾ and Speakers ▾ join it here): the player gives way
+     first, so a longer time, "Notes · 12" or a wide speaker name does not push ⋯ alone onto a second row. */
+  .player { flex-basis: 200px; }
+  .scrub { min-width: 72px; }
+  .spk { max-width: 150px; }
 }
 /* under 700 px: the bar wraps, the search narrows (the kit's drawer is full width there) */
 @media (max-width: 699px) {
