@@ -88,5 +88,5 @@ test('manifest: the meeting window is a per-view overlay; the texts name 30 samp
   assert.deepEqual(m.overlays, { perView: true }, 'notes on an overlay need perView, and each view plays its own sound')
   assert.match(m.contributes.settings.project.properties.recogniseVoices.description, /at most 30 per person/)
   assert.doesNotMatch(JSON.stringify(m), /Ask Claude|at most 10\b/)
-  assert.equal(m.version, '0.4.0', 'the release bumps it, not a task')
+  assert.equal(m.version, '0.5.0', 'the release bumps it, not a task')
 })
