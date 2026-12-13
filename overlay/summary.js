@@ -46,8 +46,16 @@
   /** An action item's words: "Tomas: Forward the quote, by Friday". who is { label } (drawn with today's name) or { text }. */
   function actionText(item, nameOfLabel) {
     const who = item.who && typeof item.who.label === 'string' ? nameOfLabel(item.who.label) : item.who && typeof item.who.text === 'string' ? item.who.text : ''
-    const due = typeof item.due === 'string' && item.due ? ', ' + item.due : ''
-    return (who ? who + ': ' : '') + String(item.text || '') + due
+    let text = String(item.text || '')
+    let due = typeof item.due === 'string' && item.due ? ', ' + item.due : ''
+    // The model writes an item as a sentence ("…send the numbers to the team.") and the due as a bare word: the due goes
+    // inside the sentence, before its closing marks ("…to the team, Monday."), never after them ("team., Monday").
+    const end = due ? /^([\s\S]*?[^.!?…\s])\s*([.!?…]+)\s*$/.exec(text) : null
+    if (end) {
+      text = end[1]
+      due += end[2]
+    }
+    return (who ? who + ': ' : '') + text + due
   }
 
   /** The quote "+ Note" gives an item: "07:40 Tomas: Forward the quote". Noted ✓ is a note with exactly this quote. */
@@ -92,7 +100,9 @@
     function render(s) {
       const st = cardState(s.kind, s.prep, s.analysis)
       const kids = []
-      if (st.top === 'running') kids.push(el(doc, 'div', { class: 'card run', role: 'status' }, el(doc, 'span', { class: 'cc-spinner', 'aria-hidden': 'true' }), el(doc, 'span', { class: 'grow' }, 'Preparing with Claude… The topics appear here when it is done; the transcript works meanwhile.'), btn(doc, 'Cancel', '', () => on.cancel && on.cancel())))
+      // Another window's pass can only be cancelled there: no Cancel here, which the host would refuse.
+      const elsewhere = !!(s.prep && s.prep.elsewhere)
+      if (st.top === 'running') kids.push(el(doc, 'div', { class: 'card run', role: 'status' }, el(doc, 'span', { class: 'cc-spinner', 'aria-hidden': 'true' }), el(doc, 'span', { class: 'grow' }, elsewhere ? 'Preparing with Claude in another window… The topics appear here when it is done; cancel it there.' : 'Preparing with Claude… The topics appear here when it is done; the transcript works meanwhile.'), elsewhere ? null : btn(doc, 'Cancel', '', () => on.cancel && on.cancel())))
       if (st.top === 'failed') kids.push(el(doc, 'div', { class: 'banner err', role: 'alert' }, el(doc, 'span', { class: 'grow' }, 'Preparing with Claude failed' + (s.prep && s.prep.message ? ': ' + String(s.prep.message) : '.')), btn(doc, 'Try again', '', () => on.prepare && on.prepare())))
       if (st.card === 'none') kids.push(el(doc, 'div', { class: 'card none' }, el(doc, 'b', {}, 'Topics, a summary and action items by Claude'), el(doc, 'p', { class: 'muted' }, noneText(s.prep)), btn(doc, 'Prepare with Claude', 'cc-primary', () => on.prepare && on.prepare())))
       if (st.card === 'done' || st.card === 'stale') {
@@ -107,7 +117,8 @@
         det.appendChild(el(doc, 'summary', {}, el(doc, 'b', {}, 'Summary'), el(doc, 'span', { class: 'subtle' }, plural(actions.length, 'action item') + ' · ' + plural(decisions.length, 'decision')), el(doc, 'span', { class: 'grow' }), st.card === 'stale' ? el(doc, 'span', { class: 'chip' }, 'From an earlier transcript') : null))
         const body = el(doc, 'div', { class: 'cb' })
         if (st.card === 'stale') body.appendChild(el(doc, 'div', { class: 'banner' }, el(doc, 'span', { class: 'grow' }, 'From an earlier transcript: Transcribe again changed the lines, so topics and times may be off.'), s.prep && s.prep.state === 'running' ? null : btn(doc, 'Prepare again', '', () => on.prepare && on.prepare())))
-        if (a.summary) body.appendChild(el(doc, 'p', { class: 'sumtext' }, String(a.summary)))
+        // The summary's paragraphs (blank lines between them) stay separate blocks, never one run of text.
+        if (a.summary) for (const para of String(a.summary).split(/\n[ \t]*\n+/).map((x) => x.trim()).filter(Boolean)) body.appendChild(el(doc, 'p', { class: 'sumtext' }, para))
         if (decisions.length) body.appendChild(el(doc, 'h4', {}, 'Decisions')), body.appendChild(el(doc, 'ul', {}, ...decisions.map((d) => item(d.t, d.line, String(d.text || ''), quoted))))
         if (actions.length) body.appendChild(el(doc, 'h4', {}, 'Action items')), body.appendChild(el(doc, 'ul', {}, ...actions.map((x) => item(x.t, x.line, actionText(x, opts.nameOfLabel || ((l) => l)), quoted))))
         for (const x of Array.isArray(a.extra) ? a.extra : []) {
