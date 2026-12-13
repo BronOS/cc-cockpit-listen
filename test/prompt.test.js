@@ -76,3 +76,14 @@ test('ccc listen names parses only with a meeting and "-" (stdinDash: the app re
   assert.match(CLI.HELP, /ccc listen names <meeting> -/)
   assert.match(CLI.HELP, /meeting window/, 'the person confirms names in the meeting window now')
 })
+
+test('prompt: a note past the transcript is read only as far as the transcript goes', () => {
+  // A note's range comes from the page: one reaching far past the last line is cut at it, never walked line by line.
+  const lines = Array.from({ length: 2000 }, (_, i) => ({ i, start: i * 5, speaker: 'Speaker 1', text: `Line ${i} ${'about the budget '.repeat(5)}` }))
+  const t0 = Date.now()
+  const r = askText({ date: '2026-12-02', lines, analysis: null, notes: [{ anchor: { lineFrom: 1995, lineTo: 1e8 } }, { anchor: { lineFrom: 5000, lineTo: 5001 } }], cap: 20000 })
+  assert.ok(Date.now() - t0 < 300, 'walked the raw range')
+  assert.equal(r.full, false)
+  assert.match(r.text, /\[#1992 /)
+  assert.match(r.text, /\[#1999 /)
+})

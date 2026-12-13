@@ -283,7 +283,7 @@ function fakeNotes() {
 function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared, exec, processes } = {}) {
   const store = (shared && shared.store) || new Map()
   const posts = []
-  const L = { panel: [], page: [], views: [] }
+  const L = { panel: [], page: [], views: [], settings: [] }
   const execCalls = []
   const opened = []
   const notified = []
@@ -322,7 +322,7 @@ function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared,
     notify: async (text, o) => (notified.push(text), { clicked: false }),
     settingsPage: { onOpen: (l) => (L.page.push(l), () => {}) },
     cli: { register: (name, h) => ((cli = h), () => {}) },
-    onSettingsChange: () => () => {},
+    onSettingsChange: (l) => (L.settings.push(l), () => L.settings.splice(L.settings.indexOf(l) >>> 0, 1)),
     overlay,
     notes,
     storage: {
@@ -334,6 +334,11 @@ function fakeCtx({ appDataDir, projectDir, serverMode = false, settings, shared,
   }
   return {
     ctx,
+    /** A save of the project's settings: ctx.settings holds the new values, then each listener hears them. */
+    settingsChanged: (project) => {
+      ctx.settings = { ...ctx.settings, project: { ...ctx.settings.project, ...project } }
+      for (const l of [...L.settings]) l(ctx.settings)
+    },
     store,
     posts,
     execCalls,

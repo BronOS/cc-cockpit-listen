@@ -56,6 +56,7 @@ const NOTES_SENT_MAX = 500
 // The automatic pass skips short recordings: fewer shown lines than this, or a last shown line ending before.
 const AUTO_MIN_LINES = 10
 const AUTO_MIN_SECONDS = 120
+const NO_CLAUDE = 'Claude Code was not found on your login PATH.'
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -101,7 +102,18 @@ function createListen(ctx, deps = {}) {
   const L = I.layout(home, pin)
   const serverMode = ctx.serverMode === true
   const unsupported = I.unsupported(deps.env || {})
-  const log = ctx.log || { info() {}, warn() {}, error() {} }
+  const rawLog = ctx.log || { info() {}, warn() {}, error() {} }
+  /**
+   * Log lines are text-free and name no path (a meetings folder or a home says whose Mac and which meeting): every
+   * line, the window's and the pass's included, goes through here, which also cuts any path an error's own text
+   * carries (ENOENT names the file).
+   */
+  const noPaths = (s) => String(s).replace(/(^|[\s'"(=:,])(?:~\/|\/)[^\s'"),]*/g, '$1<path>')
+  const log = {
+    info: (s) => rawLog.info(noPaths(s)),
+    warn: (s) => rawLog.warn(noPaths(s)),
+    error: (s) => (rawLog.error || rawLog.warn)(noPaths(s)),
+  }
   const disposers = []
   const keep = (d) => typeof d === 'function' && disposers.push(d)
 
@@ -367,7 +379,7 @@ function createListen(ctx, deps = {}) {
       }
       if (!res.ok) lastError = res.message
       else lastError = null
-      log.info(`start: ${res.ok ? (res.pending ? 'pending' : 'recording') : 'refused'}${res.out ? ' ' + res.out : ''}`)
+      log.info(`start: ${res.ok ? (res.pending ? 'pending' : 'recording') : 'refused'}`)
       return res
     } finally {
       starting = false
@@ -379,7 +391,7 @@ function createListen(ctx, deps = {}) {
     const cur = currentRec()
     if (!cur || !cur.live) return { ok: false, message: 'No recording is running.' }
     R.requestStop(cur.out)
-    log.info('stop asked: ' + cur.out)
+    log.info('stop asked')
     return { ok: true, out: cur.out, message: `Stopping the recording in ${cur.out}.` }
   }
 
@@ -421,11 +433,11 @@ function createListen(ctx, deps = {}) {
       })
       if (res.ok) {
         lastError = null
-        log.info('transcribed: ' + dir)
+        log.info('transcribed')
         // Names: the new pass's labels, matched against the known voices. A failure here leaves the recorder's own
         // transcript, which is good: it is logged, never a failed transcription.
         try {
-          const r = D.N.afterPass(dir, { voicesFile: voicesFile(), startedAt })
+          const r = D.N.afterPass(dir, { voicesFile: voicesFile(), startedAt, home })
           if (!r.ok) log.info('names: ' + r.message)
         } catch (e) {
           log.warn('names after the pass: ' + why(e))
@@ -453,7 +465,11 @@ function createListen(ctx, deps = {}) {
 
   // ---------- the Claude pass ----------
 
-  /** Where `claude` runs from: an absolute path on the absolute entries of the login PATH, else 'claude'. */
+  /**
+   * The `claude` the pass runs: the first one on an absolute entry of the login PATH, as the editor's quick chat finds
+   * it; null when none has it. Never a bare `claude` for the system to find: a relative entry (`.`, `node_modules/.bin`)
+   * would resolve against the folder the host runs in, the project's, where a file could be put to be run.
+   */
   function claudeBin() {
     if (typeof deps.claudeBin === 'string') return deps.claudeBin
     // Absolute entries only: a relative one would resolve against whatever folder the host runs in.
@@ -467,7 +483,7 @@ function createListen(ctx, deps = {}) {
         if (fs.statSync(p).isFile()) return p
       } catch {}
     }
-    return 'claude'
+    return null
   }
 
   /** The project's model, effort and instructions for the pass; the app's defaults for what is unset. */
@@ -490,7 +506,13 @@ function createListen(ctx, deps = {}) {
     if (passes.has(dir)) return { ok: false, reason: 'busy', message: 'Claude is preparing this meeting already.' }
     const busy = meetingBusy(dir)
     if (busy) return { ok: false, reason: 'busy', message: busy }
-    const p = { ac: new AbortController(), auto }
+    const bin = claudeBin()
+    if (!bin) {
+      // An automatic run has nobody to answer: the card says why.
+      if (auto) passFailed.set(dir, NO_CLAUDE)
+      return { ok: false, reason: 'gone', message: NO_CLAUDE }
+    }
+    const p = { ac: new AbortController(), auto, bin }
     passes.set(dir, p)
     passFailed.delete(dir)
     p.done = runPass(dir, p)
@@ -505,7 +527,7 @@ function createListen(ctx, deps = {}) {
     let r
     try {
       // The pass logs its own outcome lines (busy, stale, canceled, done), text-free.
-      const args = { home, dir, processes: ctx.processes, exec: ctx.exec, bin: claudeBin(), settings: passSettings(), signal: p.ac.signal, log: (s) => log.info(s) }
+      const args = { home, dir, processes: ctx.processes, exec: ctx.exec, bin: p.bin, settings: passSettings(), signal: p.ac.signal, log: (s) => log.info(s) }
       r = await D.AN.run(args)
       // The automatic run tries once more only when Claude exited with no result at all (a crash, a network cut);
       // a bad answer is not retried, and a click never is.
@@ -644,6 +666,20 @@ function createListen(ctx, deps = {}) {
     },
   })
   keep(() => windows.dispose())
+  // A new meetings folder: the open windows show meetings of the old one (their files, notes and actions), so they
+  // close; the panel's list follows from the new folder.
+  let folderNow = folder().dir
+  if (typeof ctx.onSettingsChange === 'function') {
+    keep(
+      ctx.onSettingsChange(() => {
+        const next = folder().dir
+        if (next === folderNow) return
+        folderNow = next
+        windows.closeAll()
+        toViews(meetingsMessage())
+      }),
+    )
+  }
 
   // ---------- the panel ----------
 
@@ -870,13 +906,13 @@ function createListen(ctx, deps = {}) {
     if (f.error) return { ok: false, message: f.error }
     const p = D.N.voicesPath(f.dir)
     if (m.type === 'forgetVoices') {
-      D.N.forgetAll(p)
-      log.info('forgot all voices: ' + p)
+      D.N.forgetAll(p, { home })
+      log.info('forgot all voices')
       return { ok: true }
     }
     if (!voicesFile()) return { ok: false, message: 'Recognise voices is off for this project.' }
     if (typeof m.person !== 'string' || m.person.length > 200) return { ok: false, message: 'Which person?' }
-    return D.N.forgetPerson(p, m.person)
+    return D.N.forgetPerson(p, m.person, { home })
   }
 
   function anyTranscribing() {
@@ -1002,7 +1038,7 @@ function createListen(ctx, deps = {}) {
     } catch {
       return { stderr: 'ccc listen names: stdin must be JSON: [{"label": "Speaker 4", "name": "Lena", "quote": "...", "time": 76}]\n', code: 2 }
     }
-    const res = D.N.suggest(t.dir, input)
+    const res = D.N.suggest(t.dir, input, { home })
     if (!res.ok) return { stderr: `ccc listen names: ${oneLine(res.message, 400)}\n`, code: 1 }
     windows.refresh(t.dir)
     return { stdout: `Stored ${res.count} proposal${res.count === 1 ? '' : 's'} for ${D.M.dateText(meeting)}. The person confirms them in the meeting's window; nothing is renamed until then.\n` }

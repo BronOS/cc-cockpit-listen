@@ -65,7 +65,7 @@ A meeting's window shows its transcript with a player bar on top. Only you can n
 
 ## Prepare with Claude
 
-**Prepare with Claude** (in the window or the list) sends the meeting's shown lines to `claude -p` with no tools and gets back topics, a summary, decisions, action items and suggested speaker names. The suggestions stay suggestions until you name the speaker. The result is kept in `analysis.json` beside the transcript (with the model, effort and cost) and in `summary.md` for reading outside the cockpit; a change to the transcript's lines marks it stale, and the button comes back.
+**Prepare with Claude** (in the window or the list) sends the meeting's shown lines to `claude -p` with no tools (the `claude` on your login PATH; when there is none, it says so and sends nothing) and gets back topics, a summary, decisions, action items and suggested speaker names. The suggestions stay suggestions until you name the speaker. The result is kept in `analysis.json` beside the transcript (with the model, effort and cost) and in `summary.md` for reading outside the cockpit; a change to the transcript's lines marks it stale, and the button comes back.
 
 The project settings (Settings › This Project › Listen):
 
