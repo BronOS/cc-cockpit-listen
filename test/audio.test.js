@@ -155,3 +155,75 @@ test('audio: parts: info is cached by the files\' sizes; a recording that grows 
   assert.notEqual(b, a)
   assert.equal(b.parts, 2)
 })
+
+// ---------- rates above 24 kHz (a part or a clip must fit in one page message) ----------
+//
+// A page message is capped at PAGE_MESSAGE_CHARS of JSON. A 10 s part at 48 kHz is 960 KB of samples, 1.28 M
+// characters of base64: over it, so a 44.1 or 48 kHz recording never played. Parts and clips go out at 24 kHz at most.
+
+const { PAGE_MESSAGE_CHARS } = require('./helpers/fake')
+const REQ = 'r'.repeat(64) // a long req, as a page could send
+const hash = (v) => require('node:crypto').createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16)
+
+/** me.wav: a tone at the highest frequency the rate holds (+1000, -1000, ...); them.wav: a steady 2000. */
+function nyquistMeeting(rate, seconds) {
+  const dir = tmp()
+  const n = rate * seconds
+  fs.writeFileSync(path.join(dir, 'me.wav'), wav(Array.from({ length: n }, (_, i) => (i % 2 ? -1000 : 1000)), { rate }))
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav(Array.from({ length: n }, () => 2000), { rate }))
+  return dir
+}
+
+test('audio: a 48 or 44.1 kHz recording goes out at half its rate, averaged, each part in one page message', { timeout: 10000 }, () => {
+  for (const [rate, out] of [[48000, 24000], [44100, 22050], [24000, 24000]]) {
+    const dir = nyquistMeeting(rate, 25)
+    const inf = A.info(dir)
+    // The rate the parts go out at: the page makes its AudioContext at it and refuses a part at another.
+    assert.deepEqual(inf, { ok: true, rate: out, seconds: 25, parts: 3, gain: 4 }, rate + ' Hz')
+    for (let k = 0; k < inf.parts; k++) {
+      const p = A.part(dir, k, inf.gain)
+      assert.equal(p.ok, true)
+      assert.equal(p.rate, out)
+      const s = decode([p.data])
+      assert.equal(s.length, (k === 2 ? 5 : 10) * out, rate + ' Hz part ' + k + ' holds its 10 s at ' + out)
+      // Averaged: the tone too high for the lower rate is gone, never folded back as a louder or quieter one.
+      // (1000 + 2000 and -1000 + 2000 averaged is 2000, raised 4x; every other sample kept would alternate.)
+      if (rate !== out) assert.ok(s.every((v) => v === 8000), rate + ' Hz part ' + k + ' averaged')
+      const len = JSON.stringify({ type: 'listen.part', req: REQ, epoch: 2 ** 31, index: k, rate: p.rate, data: p.data, last: p.last }).length
+      assert.ok(len <= PAGE_MESSAGE_CHARS, rate + ' Hz part ' + k + ' is ' + len + ' characters')
+    }
+  }
+})
+
+test('audio: the longest clip of a 48 or 44.1 kHz recording goes out at half its rate, each part in one page message', { timeout: 10000 }, () => {
+  for (const [rate, out] of [[48000, 24000], [44100, 22050]]) {
+    const dir = nyquistMeeting(rate, 45)
+    // A line longer than the cap, padded at both ends: cut to MAX_CLIP_SECONDS.
+    const c = A.clip(dir, 5, 5 + A.MAX_CLIP_SECONDS + 10)
+    assert.equal(c.ok, true)
+    assert.equal(c.rate, out)
+    assert.equal(c.seconds, A.MAX_CLIP_SECONDS)
+    assert.equal(c.parts.length, 3)
+    const s = decode(c.parts)
+    assert.equal(s.length, A.MAX_CLIP_SECONDS * out)
+    // 3000 at peak raised to 0.9 of full scale is more than 4x: the clip's own raise is the most allowed.
+    assert.ok(s.every((v) => v === 8000), rate + ' Hz clip averaged')
+    // The host sends a clip one part per message (lib/window.js clip()).
+    c.parts.forEach((data, part) => {
+      const len = JSON.stringify({ type: 'listen.clipAudio', req: REQ, epoch: 2 ** 31, index: 99999, part, parts: c.parts.length, rate: c.rate, data }).length
+      assert.ok(len <= PAGE_MESSAGE_CHARS, rate + ' Hz clip part ' + part + ' is ' + len + ' characters')
+    })
+  }
+})
+
+test('audio: a 16 kHz meeting goes out byte for byte as before', { timeout: 10000 }, () => {
+  const dir = tmp()
+  const n = 16000 * 25
+  fs.writeFileSync(path.join(dir, 'me.wav'), wav(Array.from({ length: n }, (_, i) => Math.round(3000 * Math.sin(i * 0.05)))))
+  fs.writeFileSync(path.join(dir, 'them.wav'), wav(Array.from({ length: n }, (_, i) => ((i * 37) % 2001) - 1000)))
+  const inf = A.info(dir)
+  assert.deepEqual(inf, { ok: true, rate: 16000, seconds: 25, parts: 3, gain: 4 })
+  // Hashes of what the code sent before rates above 24 kHz were lowered.
+  assert.deepEqual([0, 1, 2].map((k) => hash(A.part(dir, k, inf.gain))), ['8d96ed7abaf522a2', '616bb0c893caa6ec', 'c7f0d365e662923a'])
+  assert.equal(hash(A.clip(dir, 3, 40)), 'de7fa3cc4ee1b907')
+})
