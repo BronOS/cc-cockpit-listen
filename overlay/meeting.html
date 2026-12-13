@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Meeting</title>
+    <!-- The meeting window (an html overlay per meeting). The app's component sheet comes with the SDK; the kit's
+      sheet styles its drawer, notes, Ask and selection menu; meeting.css lays out the rest on the theme's variables.
+      Scripts are this plugin's own files only (the CSP allows nothing else): the kit, the shared fold, task 02's
+      logic, session and player, then the UI. meeting.js mounts everything once the rest has loaded. -->
+    <link rel="stylesheet" href="../kit/dist/cc-kit.css" />
+    <link rel="stylesheet" href="meeting.css" />
+    <script src="/__sdk/panel.js"></script>
+    <script src="../kit/dist/cc-kit.js"></script>
+    <script src="../lib/fold.js"></script>
+    <script src="logic.js"></script>
+    <script src="session.js"></script>
+    <script src="player.js"></script>
+    <script src="rows.js"></script>
+    <script src="box.js"></script>
+    <script src="summary.js"></script>
+    <script src="rail.js"></script>
+    <script src="meeting.js" defer></script>
+  </head>
+  <body></body>
+</html>

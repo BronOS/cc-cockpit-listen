@@ -50,7 +50,7 @@
   }
 
   /** A row as the rows draw it, from a view or draft line. */
-  function rowOf(line, view, shownName, isGone) {
+  function rowOf(line, view, shownName, isGone, colourOf) {
     const draft = !view
     let who
     let cls = ''
@@ -75,6 +75,7 @@
       gone,
       goneText: gone ? 'left out: the call\'s echo' + (as && as !== 'Me' ? ' (' + as.replace(/\?$/, '') + '\'s voice)' : '') : '',
       doubt: !draft && !!line.doubt && !gone,
+      colour: !draft && colourOf ? colourOf(view, line.fix === 'me' ? 'Me' : line.label) : null,
     }
   }
 
@@ -137,13 +138,13 @@
     const card = el(doc, 'div', { class: 'card-host' })
     const col = el(doc, 'div', { class: 'col', role: 'document', 'aria-label': 'Transcript' })
     const pill = btn(doc, '↓ Back to 00:00', 'pill cc-primary', () => back(), { hidden: true })
-    const main = el(doc, 'main', { class: 'main' }, el(doc, 'div', { class: 'inner' }, card, col), pill)
+    const main = el(doc, 'main', { class: 'main' }, el(doc, 'div', { class: 'inner' }, card, col))
     const drawerHost = el(doc, 'div', { class: 'drawer-host' })
     root.appendChild(bar)
     root.appendChild(notice)
     root.appendChild(stopped)
     root.appendChild(status)
-    root.appendChild(el(doc, 'div', { class: 'body' }, rail, main))
+    root.appendChild(el(doc, 'div', { class: 'body' }, rail, main, pill))
     root.appendChild(drawerHost)
     doc.body.appendChild(root)
 
@@ -248,7 +249,7 @@
     function drawRows() {
       const v = view()
       topics = Rail.placeTopics(st && st.analysis, lines(), logic.lineAt)
-      rows.render(lines().map((l) => rowOf(l, v, shownName, Rail.isGone)), { audio: hasAudio(), headings: topics })
+      rows.render(lines().map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf)), { audio: hasAudio(), headings: topics })
       if (st && st.draft && !v) setClass(col, 'draft', true)
       markNotes()
       runSearch(false)
@@ -670,7 +671,7 @@
       const v = view()
       if (d.lines && d.lines.length && v) {
         const changed = d.lines.map((i) => v.lines.find((l) => l.i === i)).filter(Boolean)
-        if (!rows.patch(changed.map((l) => rowOf(l, v, shownName, Rail.isGone)))) drawRows()
+        if (!rows.patch(changed.map((l) => rowOf(l, v, shownName, Rail.isGone, Rail.colourOf)))) drawRows()
       }
       if (d.labels || d.suggested) drawRows()
       else markNotes()

@@ -609,3 +609,22 @@ test('ui: no markup write anywhere with hostile meeting text', async () => {
   assert.deepEqual(doc.markupWrites, [])
   assert.ok(!D.byTag(doc.body, 'img').length)
 })
+
+test('ui: the page loads its scripts in order and folds the rail under 1100 px and the bar under 700 px', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'overlay', 'meeting.html'), 'utf8')
+  const srcs = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1])
+  assert.deepEqual(srcs, ['/__sdk/panel.js', '../kit/dist/cc-kit.js', '../lib/fold.js', 'logic.js', 'session.js', 'player.js', 'rows.js', 'box.js', 'summary.js', 'rail.js', 'meeting.js'])
+  assert.ok(!/<script>/.test(html) && !/\son[a-z]+=/.test(html), 'no inline script')
+  const css = fs.readFileSync(path.join(ROOT, 'overlay', 'meeting.css'), 'utf8')
+  assert.match(css, /@media \(max-width: 1099px\) \{[^}]*\.rail \{ display: none; \}[^}]*\.narrow-only \{ display: inline-flex; \}/)
+  assert.match(css, /@media \(max-width: 699px\)/)
+  // Colours only from the theme: no hex or rgb literal.
+  assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(/i.test(css), 'a colour literal in meeting.css')
+})
+
+test('ui: no page file writes markup', () => {
+  for (const f of ['rows.js', 'box.js', 'summary.js', 'rail.js', 'meeting.js']) {
+    const src = fs.readFileSync(path.join(ROOT, 'overlay', f), 'utf8')
+    assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser/.test(src), f)
+  }
+})

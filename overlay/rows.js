@@ -212,7 +212,7 @@
       textNodes[k] = words
       const w = el(doc, 'span', { class: 'w' }, words)
       const tm = el(doc, 'button', { type: 'button', class: 'tm', title: audio ? 'Play from here' : null, 'aria-label': audio ? 'Play from ' + mmss(r.start) : null, disabled: audio ? null : true }, mmss(r.start), audio ? el(doc, 'span', { class: 'pl', 'aria-hidden': 'true' }, ' ▶') : null)
-      const who = el(doc, 'button', { type: 'button', class: ('who ' + (r.whoClass || '')).trim(), title: r.whoClass === 'sg' ? 'Suggested by Claude: not confirmed' : 'Name this speaker', 'data-label': r.label || null }, r.who)
+      const who = el(doc, 'button', { type: 'button', class: ('who ' + (r.whoClass || '') + (Number.isInteger(r.colour) ? ' c' + r.colour : '')).trim(), title: r.whoClass === 'sg' ? 'Suggested by Claude: not confirmed' : 'Name this speaker', 'data-label': r.label || null }, r.who)
       const gone = r.gone ? el(doc, 'span', { class: 'gone-why' }, r.goneText || 'left out') : null
       const doubt = r.doubt ? el(doc, 'button', { type: 'button', class: 'doubt', title: 'The voice of this line sounds like another speaker', 'aria-label': 'Check the speaker of this line' }, '?') : el(doc, 'span', { class: 'doubt-none' })
       const more = el(doc, 'button', { type: 'button', class: 'more', title: 'Fix or note this line', 'aria-label': 'Line actions' }, '⋯')
