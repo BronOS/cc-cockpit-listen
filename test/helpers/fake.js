@@ -399,15 +399,17 @@ function pendingData() {
 }
 
 /**
- * A fake lib/analysis: the lists, `read` from `reads` (dir -> { analysis, stale }), `run` answering from `runs`
+ * A fake lib/analysis: the real module's lists, `read` from `reads` (dir -> { analysis, stale }), `run` answering from `runs`
  * (a queue of results or functions of the args; at most 20 calls, so a loop fails fast). Records each run's args.
  */
 function fakeAnalysis({ runs = [], reads = new Map() } = {}) {
   const calls = []
+  const lists = require('../../lib/analysis')
   return {
-    MODELS: ['sonnet', 'opus', 'haiku', 'fable'],
-    EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'],
-    DEFAULTS: { model: 'sonnet', effort: 'medium' },
+    MODELS: lists.MODELS,
+    EFFORTS: lists.EFFORTS,
+    DEFAULTS: lists.DEFAULTS,
+    INSTRUCTIONS_MAX: lists.INSTRUCTIONS_MAX,
     calls,
     reads,
     read: (dir) => reads.get(dir) || null,

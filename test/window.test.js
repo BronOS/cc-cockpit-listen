@@ -98,6 +98,7 @@ function setup(o = {}) {
     voicesFile: () => '/m/voices.json',
     busy: () => o.busy || null,
     passState: () => o.passState || null,
+    passSettings: () => ({ model: 'sonnet', effort: 'medium', instructions: '' }),
     prepare: () => ({ ok: true }),
     cancel: () => ({ ok: true }),
     transcribe: async () => ({ ok: true }),
@@ -142,7 +143,8 @@ test('window: the overlay spec (full size, notes key, perView page, date title a
   assert.deepEqual(st.meeting.kind, 'transcript')
   assert.equal(st.meeting.seconds, 120)
   assert.equal(st.view.pass, PASS)
-  assert.equal(st.prep.state, 'none')
+  assert.deepEqual(st.prep, { state: 'none', model: 'sonnet', effort: 'medium', chars: '[#0 00:00] Sam: Morning all.\n[#1 00:06] Speaker 2: Nothing from me.\n'.length })
+  assert.equal(st.analysis, null)
   assert.equal(st.goto, undefined)
 })
 
@@ -437,6 +439,10 @@ test('window: Reveal only from the desktop view', async () => {
 })
 
 test('window: Prepare shows while there is no current analysis and no run, never on a draft', async () => {
+  // The analysis is the read's { analysis, stale }, sent as it is.
+  const withA = setup({ analysis: { analysis: { title: 't' }, stale: true } })
+  assert.deepEqual(stateOf(await opened(withA), 'c1').analysis, { analysis: { title: 't' }, stale: true })
+  assert.equal(stateOf(withA.overlay.started[0], 'c1').prep.state, 'stale')
   for (const [o, shown] of [
     [{}, true],
     [{ analysis: { analysis: { title: 't' }, stale: true } }, true],
@@ -468,7 +474,8 @@ test('window: the pass\'s state reaches every copy and the toolbar button follow
   assert.deepEqual(ov.buttons, [])
   pass = { failed: 'No result.' }
   s.win.prep(path.join('/m', A))
-  assert.deepEqual(ov.to('c1').filter((m) => m.type === 'listen.prep').pop().prep, { state: 'failed', message: 'No result.' })
+  const last = ov.to('c1').filter((m) => m.type === 'listen.prep').pop()
+  assert.deepEqual([last.prep.state, last.prep.message, last.prep.model, last.analysis], ['failed', 'No result.', 'sonnet', null])
   assert.equal(ov.buttons[0].id, 'prepare')
   // The toolbar button and the page's own Prepare both start it; a guest's click does nothing.
   let started = 0

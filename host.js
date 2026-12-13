@@ -56,7 +56,6 @@ const NOTES_SENT_MAX = 500
 // The automatic pass skips short recordings: fewer shown lines than this, or a last shown line ending before.
 const AUTO_MIN_LINES = 10
 const AUTO_MIN_SECONDS = 120
-const INSTRUCTIONS_MAX = 4000
 const PAGE_ACTIONS = new Set(['ready', 'install', 'remove', 'forgetPerson', 'forgetVoices'])
 const KEY_INSTALL = 'install' // appStorage: the running install's progress, for the other windows' pages
 const KEY_INSTALL_ERROR = 'installError'
@@ -473,11 +472,11 @@ function createListen(ctx, deps = {}) {
   /** The project's model, effort and instructions for the pass; the app's defaults for what is unset. */
   function passSettings() {
     const s = (ctx.settings && ctx.settings.project) || {}
-    const d = D.AN.DEFAULTS || {}
+    const d = D.AN.DEFAULTS
     return {
       model: typeof s.prepareModel === 'string' ? s.prepareModel : d.model,
       effort: typeof s.prepareEffort === 'string' ? s.prepareEffort : d.effort,
-      instructions: typeof s.prepareInstructions === 'string' ? s.prepareInstructions.slice(0, INSTRUCTIONS_MAX) : '',
+      instructions: typeof s.prepareInstructions === 'string' ? s.prepareInstructions.slice(0, D.AN.INSTRUCTIONS_MAX) : d.instructions,
     }
   }
 
@@ -623,6 +622,7 @@ function createListen(ctx, deps = {}) {
       voicesFile,
       busy: meetingBusy,
       passState: (dir) => (passes.has(dir) ? 'running' : passFailed.has(dir) ? { failed: passFailed.get(dir) } : null),
+      passSettings,
       prepare: (dir) => startPrepare(dir),
       cancel: (dir) => {
         const p = passes.get(dir)

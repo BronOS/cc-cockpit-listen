@@ -2,7 +2,8 @@
 // plugin.json as the app reads it: the fields Listen depends on, the files it names exist, no regex in the schema,
 // and the pages load the SDK by a relative URL and their own scripts (no inline script under the panel CSP).
 
-const test = require('node:test')
+const nodeTest = require('node:test')
+const test = (name, fn) => nodeTest(name, { timeout: 10000 }, fn)
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -66,4 +67,26 @@ test('every page script parses (node --check): the pages are only loaded in the 
     const r = cp.spawnSync(process.execPath, ['--check', path.join(root, js)], { encoding: 'utf8' })
     assert.equal(r.status, 0, js + ': ' + r.stderr)
   }
+})
+
+test('manifest: prepare lists', () => {
+  // The Claude pass's settings: the app's own model and effort lists (one list to keep in step, the data file's),
+  // default Sonnet, medium; off after each meeting until the person turns it on; instructions a text area.
+  const AN = require('../lib/analysis')
+  const p = m.contributes.settings.project.properties
+  assert.deepEqual([p.autoPrepare.type, p.autoPrepare.default], ['boolean', false])
+  assert.deepEqual(p.prepareModel.enum, [...AN.MODELS])
+  assert.equal(p.prepareModel.default, AN.DEFAULTS.model)
+  assert.deepEqual(p.prepareEffort.enum, [...AN.EFFORTS])
+  assert.equal(p.prepareEffort.default, AN.DEFAULTS.effort)
+  assert.deepEqual([p.prepareInstructions.type, p.prepareInstructions.format, p.prepareInstructions.maxLength], ['string', 'multiline', AN.INSTRUCTIONS_MAX])
+  for (const k of ['autoPrepare', 'prepareModel', 'prepareEffort', 'prepareInstructions']) assert.ok(p[k].title && p[k].description, k)
+  assert.match(p.prepareInstructions.description, /data|never/i, 'says what the instructions cannot change')
+})
+
+test('manifest: the meeting window is a per-view overlay; the texts name 30 samples and no Ask Claude', () => {
+  assert.deepEqual(m.overlays, { perView: true }, 'notes on an overlay need perView, and each view plays its own sound')
+  assert.match(m.contributes.settings.project.properties.recogniseVoices.description, /at most 30 per person/)
+  assert.doesNotMatch(JSON.stringify(m), /Ask Claude|at most 10\b/)
+  assert.equal(m.version, '0.4.0', 'the release bumps it, not a task')
 })
