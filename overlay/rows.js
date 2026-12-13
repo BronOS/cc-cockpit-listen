@@ -273,26 +273,37 @@
      * A row changed in place: the name, the left-out mark and reason and the "?" only. The words' text node is never
      * replaced, so a selection in it, the note and search highlights on it and the now row all survive a naming.
      */
-    function updateRow(e, r) {
-      const who = childOf(e, 'who')
-      if (who) {
-        who.textContent = r.who
-        who.setAttribute('class', whoClassOf(r))
-        who.setAttribute('title', whoTitleOf(r))
-        if (r.label) who.setAttribute('data-label', r.label)
-        else who.removeAttribute('data-label')
+    function updateRow(e, r, old) {
+      // Only what differs is written: a naming on a 4 h meeting touches hundreds of rows, and every attribute set costs
+      // style work in the browser even when the value is the same.
+      if (old.who !== r.who || old.whoClass !== r.whoClass || old.colour !== r.colour || old.label !== r.label) {
+        const who = childOf(e, 'who')
+        if (who) {
+          if (old.who !== r.who) who.textContent = r.who
+          if (old.whoClass !== r.whoClass || old.colour !== r.colour) who.setAttribute('class', whoClassOf(r))
+          if (whoTitleOf(old) !== whoTitleOf(r)) who.setAttribute('title', whoTitleOf(r))
+          if (old.label !== r.label) {
+            if (r.label) who.setAttribute('data-label', r.label)
+            else who.removeAttribute('data-label')
+          }
+        }
       }
-      if (r.gone) addClass(e, 'gone')
-      else dropClass(e, 'gone')
-      const oldGone = childOf(e, 'gone-why')
-      const oldDoubt = childOf(e, 'doubt') || childOf(e, 'doubt-none')
-      if (oldGone) e.removeChild(oldGone)
-      const g = goneEl(r)
-      if (g) e.insertBefore(g, oldDoubt)
-      if (oldDoubt) {
-        const d = doubtEl(r)
-        e.insertBefore(d, oldDoubt)
-        e.removeChild(oldDoubt)
+      if (!!old.gone !== !!r.gone) {
+        if (r.gone) addClass(e, 'gone')
+        else dropClass(e, 'gone')
+      }
+      if (!!old.gone !== !!r.gone || old.goneText !== r.goneText) {
+        const oldGone = childOf(e, 'gone-why')
+        if (oldGone) e.removeChild(oldGone)
+        const g = goneEl(r)
+        if (g) e.insertBefore(g, childOf(e, 'doubt') || childOf(e, 'doubt-none'))
+      }
+      if (!!old.doubt !== !!r.doubt) {
+        const oldDoubt = childOf(e, 'doubt') || childOf(e, 'doubt-none')
+        if (oldDoubt) {
+          e.insertBefore(doubtEl(r), oldDoubt)
+          e.removeChild(oldDoubt)
+        }
       }
     }
 
@@ -321,8 +332,10 @@
     /** Replace rows in place (a delta) when their words are unchanged, so offsets and a live selection stay. */
     function patch(changed) {
       const next = []
+      // By line index once: a naming sends every row, and a search per row was quadratic on a long meeting.
+      const at = new Map(rows.map((r, k) => [r.i, k]))
       for (const r0 of changed) {
-        const k = rows.findIndex((r) => r.i === r0.i)
+        const k = at.has(r0.i) ? at.get(r0.i) : -1
         if (k < 0) return false
         const r = Object.assign({}, r0, { words: wordsOf(r0.words) })
         if (r.words !== rows[k].words || r.start !== rows[k].start) return false // the text changed: the caller redraws everything
@@ -332,7 +345,7 @@
       for (const [k, r] of next) {
         const old = rows[k]
         rows[k] = r
-        if (!same(old, r)) updateRow(rowEls[k], r)
+        if (!same(old, r)) updateRow(rowEls[k], r, old)
       }
       if (filter) applyFilter()
       return true
